@@ -47,6 +47,8 @@ import {
   CreateContractDto,
   CreateLeaseDto,
   CreateMaintenanceCostDto,
+  CreateMaintenanceCostPaymentDto,
+  UpdateMaintenanceCostDto,
   CreateMaintenanceDto,
   CreateDelegateAssignmentDto,
   CreateDelegateDto,
@@ -1447,6 +1449,7 @@ export class PropertyManagementController {
     return this.propertyManagementService.listMaintenanceCosts(id, orgId);
   }
 
+
   @ApiOperation({ summary: "Approuve un cout de maintenance (comptabilise a l'approbation finale)" })
   @Permissions("update-maintenance-cost")
   @Post("maintenance-cost/:costId/approve")
@@ -1478,8 +1481,83 @@ export class PropertyManagementController {
     @UploadedFile() receipt: any,
     @Req() req: Request,
     @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
   ) {
-    return this.propertyManagementService.createMaintenanceCost(id, body, orgId, receipt, this.publicApiBase(req));
+    return this.propertyManagementService.createMaintenanceCost(id, body, orgId, receipt, this.publicApiBase(req), userId);
+  }
+
+  @ApiOperation({ summary: "Modifie le montant prevu / la description d un cout de maintenance (jamais le paye)" })
+  @Permissions("update-maintenance-cost")
+  @Patch("maintenance/costs/:costId")
+  updateMaintenanceCost(
+    @Param("costId", ParseIntPipe) costId: number,
+    @Body() body: UpdateMaintenanceCostDto,
+    @CurrentOrg() orgId: number,
+  ) {
+    return this.propertyManagementService.updateMaintenanceCost(costId, body, orgId);
+  }
+
+  @ApiOperation({ summary: "Ajoute un versement sur un cout de maintenance (sortie de caisse)" })
+  @Permissions("create-maintenance-cost")
+  @UseInterceptors(FileInterceptor("receipt", {
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+      if (allowed.includes(file.mimetype)) {
+        cb(null, true);
+      } else {
+        cb(new BadRequestException("Type de fichier non autorisé. Formats acceptés : JPEG, PNG, WebP, PDF."), false);
+      }
+    },
+  }))
+  @Post("maintenance/costs/:costId/payments")
+  addMaintenanceCostPayment(
+    @Param("costId", ParseIntPipe) costId: number,
+    @Body() body: CreateMaintenanceCostPaymentDto,
+    @UploadedFile() receipt: any,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+  ) {
+    return this.propertyManagementService.addMaintenanceCostPayment(costId, body, orgId, receipt, userId);
+  }
+
+  @ApiOperation({ summary: "Supprime (soft) un versement de cout de maintenance et annule son ecriture" })
+  @Permissions("delete-maintenance-cost")
+  @Delete("maintenance/costs/payments/:paymentId")
+  @HttpCode(200)
+  deleteMaintenanceCostPayment(@Param("paymentId", ParseIntPipe) paymentId: number, @CurrentOrg() orgId: number) {
+    return this.propertyManagementService.deleteMaintenanceCostPayment(paymentId, orgId);
+  }
+
+  @ApiOperation({ summary: "Approuve l ecriture en attente d un versement de cout de maintenance" })
+  @Permissions("update-maintenance-cost")
+  @Post("maintenance-cost-payments/:paymentId/approve")
+  approveMaintenanceCostPayment(
+    @Param("paymentId", ParseIntPipe) paymentId: number,
+    @Body() body: { comment?: string },
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+  ) {
+    return this.propertyManagementService.approveMaintenanceCostPayment(paymentId, body?.comment, orgId, userId);
+  }
+
+  @ApiOperation({ summary: "Stream the receipt file of one maintenance cost payment (verified against the current org)" })
+  @ApiParam({ name: "paymentId", type: Number })
+  @Permissions("readAll-maintenance-cost")
+  @Get("maintenance/costs/payments/:paymentId/receipt-file")
+  async maintenanceCostPaymentReceiptFile(
+    @Param("paymentId", ParseIntPipe) paymentId: number,
+    @CurrentOrg() orgId: number,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const file = await this.propertyManagementService.maintenanceCostPaymentReceiptFile(paymentId, orgId);
+    res.set({
+      "Content-Type": file.mimeType,
+      "Content-Disposition": `inline; filename="${file.originalName.replace(/["\\\r\n]/g, "")}"`,
+      "Cache-Control": "private, no-store",
+      ...(file.contentLength ? { "Content-Length": String(file.contentLength) } : {}),
+    });
+    return new StreamableFile(file.body);
   }
 
   @ApiOperation({ summary: "Delete a maintenance cost entry" })

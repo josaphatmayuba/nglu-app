@@ -30,6 +30,8 @@ import {
   realEstateDelegates,
   realEstateLeaseCotenants,
   realEstateLeases,
+  realEstateMaintenanceCosts,
+  realEstateMaintenanceRequests,
   realEstateOwners,
   realEstateProperties,
   realEstatePropertyExpenses,
@@ -271,6 +273,12 @@ export class OwnerNotificationsService implements OnModuleInit {
       eventType: "expense_recorded_owner",
       subject: "Depense enregistree sur votre bien",
       body: "Depense {property}{unit}: {category} {amount} ({vendor}). {date}",
+    },
+    {
+      name: "Proprietaire — cout de travaux",
+      eventType: "maintenance_cost_owner",
+      subject: "Cout de travaux sur votre bien",
+      body: "Travaux {property}{unit} {amount} le {date}: {description}",
     },
   ];
 
@@ -1879,6 +1887,65 @@ export class OwnerNotificationsService implements OnModuleInit {
     } catch (error) {
       this.logger.warn(
         `notifyExpenseRecorded failed (expense ${expenseId}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /**
+   * Prevenu le proprietaire qu'un cout de travaux (ticket de maintenance) a ete
+   * enregistre sur son bien. Montant = prevu du cout. Meme opt-out que les depenses
+   * (notify_expense_sms = 0). Best-effort : n'echoue jamais.
+   */
+  async notifyMaintenanceCostRecorded(costId: number, orgId: number) {
+    try {
+      const [cost] = await this.db
+        .select({
+          id: realEstateMaintenanceCosts.id,
+          description: realEstateMaintenanceCosts.description,
+          plannedAmount: realEstateMaintenanceCosts.plannedAmount,
+          isActive: realEstateMaintenanceCosts.isActive,
+          propertyId: realEstateMaintenanceRequests.propertyId,
+          propertyName: realEstateProperties.name,
+          unitName: realEstateUnits.name,
+          currencySymbol: currencies.currencySymbol,
+        })
+        .from(realEstateMaintenanceCosts)
+        .innerJoin(realEstateMaintenanceRequests, eq(realEstateMaintenanceRequests.id, realEstateMaintenanceCosts.ticketId))
+        .innerJoin(realEstateProperties, eq(realEstateProperties.id, realEstateMaintenanceRequests.propertyId))
+        .leftJoin(realEstateUnits, eq(realEstateUnits.id, realEstateMaintenanceRequests.unitId))
+        .leftJoin(currencies, eq(currencies.id, realEstateMaintenanceCosts.currencyId))
+        .where(and(eq(realEstateMaintenanceCosts.id, costId), eq(realEstateMaintenanceCosts.organizationId, orgId)))
+        .limit(1);
+      if (!cost || !cost.isActive) return;
+
+      const owner = await this.resolveOwnerForProperty(Number(cost.propertyId), orgId);
+      if (!owner) return;
+
+      const [pref] = await this.db
+        .select({ notify: realEstateOwners.notifyExpenseSms })
+        .from(realEstateOwners)
+        .where(and(eq(realEstateOwners.id, owner.id), eq(realEstateOwners.organizationId, orgId)))
+        .limit(1);
+      if (pref && Number(pref.notify) === 0) return;
+
+      const symbol = await resolveCurrencySymbol(this.db, orgId, cost.currencySymbol);
+      const vars = {
+        property: cost.propertyName || "",
+        unit: cost.unitName ? ` ${cost.unitName}` : "",
+        // Description tronquee (~40 car.) : elle est en fin de SMS, fitOneSms coupe la fin.
+        description: (() => {
+          const d = String(cost.description || "").replace(/\s+/g, " ").trim();
+          return d.length > 40 ? `${d.slice(0, 37).trimEnd()}...` : d;
+        })(),
+        amount: this.money(cost.plannedAmount, symbol),
+        date: this.shortDate(new Date().toISOString().slice(0, 10)),
+      };
+      const fallback = "Travaux {property}{unit} {amount} le {date}: {description}";
+      const message = await this.renderMessage("maintenance_cost_owner", fallback, vars);
+      await this.send(owner, message, "maintenance_cost_owner", "real-estate-maintenance-cost", costId, orgId);
+    } catch (error) {
+      this.logger.warn(
+        `notifyMaintenanceCostRecorded failed (cost ${costId}): ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

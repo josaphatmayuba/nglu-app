@@ -470,6 +470,18 @@ export const api = {
   maintenanceCosts: (id) => get(`/maintenance/${id}/costs`),
   addMaintenanceCost: (id, b) => post(`/maintenance/${id}/costs`, b),
   deleteMaintenanceCost: (id) => del(`/maintenance/costs/${id}`),
+  // Versements sur un cout (bug 98) : seul le verse sort de la caisse. Recu en multipart (champ "receipt").
+  addMaintenanceCostPayment: (costId, fields, file) => {
+    const form = new FormData();
+    Object.entries(fields || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") form.append(key, String(value));
+    });
+    if (file) form.append("receipt", file);
+    return multipartFetch(`/maintenance/costs/${costId}/payments`, form);
+  },
+  deleteMaintenanceCostPayment: (paymentId) => del(`/maintenance/costs/payments/${paymentId}`),
+  updateMaintenanceCost: (costId, b) => patch(`/maintenance/costs/${costId}`, b),
+  maintenanceCostPaymentReceiptUrl: (paymentId) => openAuthenticatedFile(`/maintenance/costs/payments/${paymentId}/receipt-file`),
   // Etats des lieux (entree / sortie). Photos : toujours via fetchAuthenticatedBlob (jamais d URL avec token).
   leaseInspections: (leaseId) => get(`/leases/${leaseId}/inspections`),
   createInspection: (leaseId, b) => post(`/leases/${leaseId}/inspections`, b),

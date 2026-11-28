@@ -2206,6 +2206,27 @@
       "when": 1783670400000,
       "tag": "0339_batipro_share_links_sms_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 315,
+      "version": "5",
+      "when": 1783756800000,
+      "tag": "0341_domus_owner_remittance_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 316,
+      "version": "5",
+      "when": 1783843200000,
+      "tag": "0342_domus_maintenance_cost_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 317,
+      "version": "5",
+      "when": 1783929600000,
+      "tag": "0343_domus_maintenance_cost_fx",
+      "breakpoints": true
     }
   ]
 }

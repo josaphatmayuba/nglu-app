@@ -70,6 +70,7 @@ function makeService() {
   };
 
   const db: any = {
+    transaction: async (fn: any) => fn(db),
     select: () => ({ from: (table: any) => builder(table) }),
     insert: (table: any) => ({
       values: (vals: any) => {
@@ -98,6 +99,7 @@ function makeService() {
   );
   const svc = service as any;
   svc.findMaintenance = jest.fn().mockResolvedValue({ id: 5 });
+  svc.ownerNotifications = { notifyMaintenanceCostRecorded: jest.fn().mockResolvedValue(undefined) };
   svc.saveReceiptFile = jest.fn().mockResolvedValue(null);
   svc.ensureActiveProperty = jest.fn().mockResolvedValue(undefined);
   svc.getOrCreatePropertyProject = jest.fn().mockResolvedValue(null);

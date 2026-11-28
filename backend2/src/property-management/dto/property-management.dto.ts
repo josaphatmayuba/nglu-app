@@ -1443,17 +1443,25 @@ export class SignContractDto {
 }
 
 export class CreateMaintenanceCostDto {
-  @IsIn(["service", "labour"])
-  type: "service" | "labour";
+  @IsIn(["service", "labour", "materiel", "transport"])
+  type: "service" | "labour" | "materiel" | "transport";
 
   @IsString()
   @IsNotEmpty()
   description: string;
 
+  // Montant PAYE a la creation (>= 0, <= prevu). 0 = rien n est comptabilise.
   @Type(() => Number)
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   amount: number;
+
+  // Montant prevu de la ligne (> 0). Absent = amount (compat anciens clients).
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  plannedAmount?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -1488,6 +1496,86 @@ export class CreateMaintenanceCostDto {
   @IsOptional()
   @IsString()
   receiptUrl?: string;
+
+  // Montant d'origine + taux (optionnels, les deux requis ensemble). Informatif : le montant en devise du ticket fait foi.
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  originalAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  originalCurrencyId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 10 })
+  @Min(0.0000000001)
+  exchangeRate?: number;
+
+  @IsOptional()
+  @IsDateString()
+  exchangeRateDate?: string;
+}
+
+export class CreateMaintenanceCostPaymentDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  amount: number;
+
+  @IsOptional()
+  @IsIn(["cash", "bank", "mobile_money", "cheque"])
+  paymentMethod?: "cash" | "bank" | "mobile_money" | "cheque";
+
+  @IsOptional()
+  @IsDateString()
+  paymentDate?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+export class UpdateMaintenanceCostDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  plannedAmount?: number;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  description?: string;
+
+  // Notes : texte libre (lignes "- " puces, "- [ ] " / "- [x] " cases a cocher). "" vide les notes.
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  originalAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  originalCurrencyId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 10 })
+  @Min(0.0000000001)
+  exchangeRate?: number;
+
+  @IsOptional()
+  @IsDateString()
+  exchangeRateDate?: string;
 }
 
 // ── Réservation temporaire type hôtel (courte durée, tarif par jour) ──────────
