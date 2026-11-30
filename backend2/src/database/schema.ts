@@ -1359,6 +1359,23 @@ export const realEstateOwnerRemittanceProperties = mysqlTable("real_estate_owner
 }));
 
 // Fonds (cagnotte) par bien : syndic | owner | other (migration 0341).
+export const realEstateOwnerOpeningBalances = mysqlTable("real_estate_owner_opening_balances", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  ownerId: bigint("owner_id", { mode: "number" }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).default("0").notNull(),
+  asOfDate: date("as_of_date", { mode: "string" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  uqOwnerCurrency: unique("uq_reoob_owner_currency").on(t.ownerId, t.currencyId),
+  orgOwnerIdx: index("idx_reoob_org_owner").on(t.organizationId, t.ownerId),
+}));
+
+// Fonds (cagnotte) par bien : syndic | owner | other (migration 0341).
+// Migration 0344 : scope property | shared (fonds commun, property_id NULL, biens dans
+// real_estate_fund_properties) ; allow_negative = 0 bloque un solde negatif par devise.
 export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", {
   id: serial("id").primaryKey(),
   organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),

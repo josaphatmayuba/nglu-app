@@ -2227,6 +2227,13 @@
       "when": 1783929600000,
       "tag": "0343_domus_maintenance_cost_fx",
       "breakpoints": true
+    },
+    {
+      "idx": 318,
+      "version": "5",
+      "when": 1783972800000,
+      "tag": "0345_domus_owner_opening_balances",
+      "breakpoints": true
     }
   ]
 }
