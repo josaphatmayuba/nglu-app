@@ -1358,7 +1358,8 @@ export const realEstateOwnerRemittanceProperties = mysqlTable("real_estate_owner
   propertyIdx: index("idx_rerp_property").on(t.propertyId),
 }));
 
-// Fonds (cagnotte) par bien : syndic | owner | other (migration 0341).
+// Solde d ouverture du reste a remettre, par proprietaire ET par devise (migration 0345).
+// Remplace real_estate_owners.opening_balance (conservee, inutilisee).
 export const realEstateOwnerOpeningBalances = mysqlTable("real_estate_owner_opening_balances", {
   id: serial("id").primaryKey(),
   organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
@@ -1379,14 +1380,62 @@ export const realEstateOwnerOpeningBalances = mysqlTable("real_estate_owner_open
 export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", {
   id: serial("id").primaryKey(),
   organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
-  propertyId: bigint("property_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }),
   name: varchar("name", { length: 255 }).notNull(),
   type: varchar("type", { length: 20 }).default("syndic").notNull(),
+  scope: varchar("scope", { length: 20 }).default("property").notNull(),
+  treasurySubAccountId: bigint("treasury_sub_account_id", { mode: "number" }),
+  counterpartSubAccountId: bigint("counterpart_sub_account_id", { mode: "number" }),
+  allowNegative: tinyint("allow_negative").default(0).notNull(),
   isActive: tinyint("is_active").default(1).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 }, (t) => ({
   orgPropertyIdx: index("idx_repf_org_property").on(t.organizationId, t.propertyId),
+}));
+
+// Biens rattaches a un fonds commun (migration 0344). Desactivation logique via is_active.
+export const realEstateFundProperties = mysqlTable("real_estate_fund_properties", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  fundId: bigint("fund_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }).notNull(),
+  isActive: tinyint("is_active").default(1).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  uqFundProperty: unique("uq_refp_fund_property").on(t.fundId, t.propertyId),
+  orgFundIdx: index("idx_refp_org_fund").on(t.organizationId, t.fundId),
+}));
+
+// Mouvements d un fonds (migration 0344). Solde = SUM(credit) - SUM(debit) par currency_id, status 'true'.
+// direction : credit | debit. source_type : lease_fee_payment | property_expense | maintenance_payment |
+// payroll | opening | owner_deposit | adjustment. Annulation logique : status 'false' + voided_*.
+export const realEstateFundMovements = mysqlTable("real_estate_fund_movements", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  fundId: bigint("fund_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }),
+  movementDate: date("movement_date", { mode: "string" }).notNull(),
+  direction: varchar("direction", { length: 10 }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }).notNull(),
+  paymentMethod: varchar("payment_method", { length: 30 }),
+  sourceType: varchar("source_type", { length: 40 }).notNull(),
+  sourceId: bigint("source_id", { mode: "number" }),
+  journalEntryId: bigint("journal_entry_id", { mode: "number" }),
+  note: text("note"),
+  status: varchar("status", { length: 10 }).default("true").notNull(),
+  voidedAt: timestamp("voided_at"),
+  voidReason: varchar("void_reason", { length: 255 }),
+  voidedBy: bigint("voided_by", { mode: "number" }),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  sourceIdx: index("idx_refm_source").on(t.sourceType, t.sourceId, t.status),
+  fundCurrencyStatusIdx: index("idx_refm_fund_currency_status").on(t.fundId, t.currencyId, t.status),
+  orgFundDateIdx: index("idx_refm_org_fund_date").on(t.organizationId, t.fundId, t.movementDate),
 }));
 
 // Autres frais du bail, librement nommes (syndic, nettoyage...), payes a part du loyer (migration 0341).
@@ -1752,11 +1801,18 @@ export const realEstatePropertyExpenses = mysqlTable("real_estate_property_expen
   // Cache denormalise : somme des paidAmount des echeances actives liees.
   settledAmount: decimal("settled_amount", { precision: 15, scale: 2 }).default("0").notNull(),
   notes: text("notes"),
+  // Migration 0346 : charge payee par un fonds syndic (fund_id), periode YYYY-MM et depense modele source.
+  fundId: bigint("fund_id", { mode: "number" }),
+  chargePeriod: varchar("charge_period", { length: 7 }),
+  templateId: bigint("template_id", { mode: "number" }),
   isActive: tinyint("is_active").default(1).notNull(),
   createdBy: bigint("created_by", { mode: "number" }),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
-});
+}, (t) => ({
+  uqTemplatePeriod: unique("uq_repe_template_period").on(t.templateId, t.chargePeriod),
+  fundIdx: index("idx_repe_fund").on(t.organizationId, t.fundId),
+}));
 
 // Domus (bug 98) : versements sur un cout de maintenance. Chaque versement actif
 // est l evenement comptable (sortie de caisse) ; real_estate_maintenance_costs.amount = somme des actifs.
@@ -2195,6 +2251,7 @@ export const hrPayrolls = mysqlTable("hr_payrolls", {
   rejectionComment: text("rejectionComment"),
   paidAt: timestamp("paidAt"),
   paidBy: bigint("paidBy", { mode: "number" }),
+  fundId: bigint("fund_id", { mode: "number" }),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
 });
@@ -2309,6 +2366,7 @@ export const hrContracts = mysqlTable("hr_contracts", {
   diplomasUrl: varchar("diplomasUrl", { length: 500 }),
   notes: text("notes"),
   status: varchar("status", { length: 30 }).default("draft").notNull(),
+  fundId: bigint("fund_id", { mode: "number" }),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
 });

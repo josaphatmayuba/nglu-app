@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import * as bcrypt from "bcryptjs";
 import { and, count, desc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
@@ -39,6 +39,9 @@ import {
   hrTimesheets,
   roles,
   salaryHistories,
+  accounts,
+  journalEntries,
+  subAccounts,
   shifts,
   transactions,
   users,
@@ -46,6 +49,7 @@ import {
 import type { Database } from "../database/types";
 import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import { LedgerService } from "../ledger/ledger.service";
+import { FundsService } from "../real-estate-funds/funds.service";
 import { WorkflowService } from "../workflow/workflow.service";
 import {
   CreateAwardDto,
@@ -112,6 +116,8 @@ export class HrService {
     private readonly ledger: LedgerService,
     private readonly workflow: WorkflowService,
     private readonly objectStorage: ObjectStorageService,
+    // Fonds syndic (migration 0347) : paie payee par un fonds. Optionnel : sans fonds, comportement inchange.
+    @Optional() private readonly funds?: FundsService,
   ) {}
 
   /** Approuve une paie ; comptabilise l'ecriture en attente a l'approbation finale. */
@@ -652,6 +658,7 @@ export class HrService {
         rejectionComment: hrPayrolls.rejectionComment,
         paidBy: hrPayrolls.paidBy,
         paidAt: hrPayrolls.paidAt,
+        fundId: hrPayrolls.fundId,
         createdAt: hrPayrolls.createdAt,
         updatedAt: hrPayrolls.updatedAt,
         currency: {
@@ -807,6 +814,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
 
   async createPayroll(input: CreateHrPayrollDto, orgId: number) {
     await this.validatePayrollRefs(input);
+    await this.validateFundRef(input.fundId, orgId);
     const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency());
     if (currencyId) await this.ensureExists(currencies, currencyId, "Currency not found.");
     const payload = this.payrollPayload({ ...input, currencyId });
@@ -818,6 +826,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const currentStatus = String(current.status || "draft");
     if (currentStatus === "paid") throw new BadRequestException("Cannot modify a paid payroll.");
     await this.validatePayrollRefs(input);
+    await this.validateFundRef(input.fundId, orgId);
     if (input.currencyId !== undefined && input.currencyId !== null) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
     const payload = this.payrollPayload({ ...current, ...input });
     return this.updateRecord(hrPayrolls, id, payload, () => this.findPayroll(id, orgId), orgId);
@@ -880,9 +889,47 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.findPayroll(id);
   }
 
-  async markPayrollPaid(id: number, paidBy?: number | null) {
-    const current = await this.findPayroll(id) as Record<string, any>;
+  /** Verifie qu un fonds payeur existe, est actif et appartient a l organisation (garde multi-org). */
+  private async validateFundRef(fundId: number | null | undefined, orgId: number) {
+    if (!fundId) return;
+    if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
+    await this.funds.assertFundUsable(Number(fundId), orgId);
+  }
+
+  /**
+   * Compte de CHARGE salaire de l organisation : sous-compte "Salary" (provisionne par org) ; s il est
+   * introuvable, il est cree sous la racine Expense de l org. Jamais d id en dur.
+   */
+  private async resolveSalaryExpenseAccount(orgId: number): Promise<number> {
+    const found = await this.db
+      .select({ id: subAccounts.id })
+      .from(subAccounts)
+      .where(and(eq(subAccounts.name, "Salary"), eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true")))
+      .orderBy(subAccounts.id)
+      .limit(1);
+    if (found.length) return Number(found[0].id);
+    const roots = await this.db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(and(eq(accounts.name, "Expense"), eq(accounts.organizationId, orgId)))
+      .orderBy(accounts.id)
+      .limit(1);
+    if (!roots.length) throw new BadRequestException("Compte racine Expense introuvable pour cette organisation.");
+    const [res] = await this.db.insert(subAccounts).values({
+      organizationId: orgId,
+      name: "Salary",
+      accountId: roots[0].id,
+      status: "true",
+      createdAt: sql`CURRENT_TIMESTAMP`,
+      updatedAt: sql`CURRENT_TIMESTAMP`,
+    } as any);
+    return Number((res as any).insertId);
+  }
+
+  async markPayrollPaid(id: number, paidBy?: number | null, orgId?: number, paymentMethod?: string | null) {
+    const current = await this.findPayroll(id, orgId) as Record<string, any>;
     if (String(current.status) !== "validated") throw new BadRequestException(`Cannot mark as paid a payroll with status "${current.status}". Validate it first.`);
+    if (current.fundId) return this.payPayrollFromFund(id, current, paidBy, orgId, paymentMethod);
     await this.db.update(hrPayrolls).set({
       status: "paid",
       paidBy: paidBy ?? null,
@@ -890,6 +937,87 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       updatedAt: sql`CURRENT_TIMESTAMP`,
     }).where(eq(hrPayrolls.id, id));
     return this.findPayroll(id);
+  }
+
+  /**
+   * Paie payee par un fonds syndic. Dans UNE transaction : passage a payee (conditionnel au statut
+   * "validated", donc un 2e appel ne rejoue rien), debit du fonds (recordMovement : solde insuffisant
+   * => 400 et la paie reste non payee) et ecriture comptable debit charge Salary / credit passif
+   * "Fonds syndic" (le mouvement du fonds solde ce passif contre le Compte syndic : meme schema que
+   * les charges P3, aucune sortie de caisse). Montant = net a payer, jamais arrondi.
+   */
+  private async payPayrollFromFund(id: number, current: Record<string, any>, paidBy: number | null | undefined, orgId: number | undefined, paymentMethod?: string | null) {
+    if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
+    const org = orgId ?? Number((await this.db.select({ o: hrPayrolls.organizationId }).from(hrPayrolls).where(eq(hrPayrolls.id, id)).limit(1))[0]?.o);
+    const fundId = Number(current.fundId);
+    const currencyId = Number(current.currencyId || 0);
+    if (!currencyId) throw new BadRequestException("La devise du bulletin est obligatoire pour un paiement par fonds.");
+    if (!(Number(current.netSalary) > 0)) throw new BadRequestException("Le net a payer doit etre strictement positif.");
+    await this.funds.assertFundUsable(fundId, org);
+    const expenseId = await this.resolveSalaryExpenseAccount(org);
+    const creditId = await this.funds.counterpartAccountId(this.db, fundId, org);
+    const today = new Date().toISOString().slice(0, 10);
+    await this.db.transaction(async (tx) => {
+      const upd: any = await tx.update(hrPayrolls).set({
+        status: "paid",
+        paidBy: paidBy ?? null,
+        paidAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, org), eq(hrPayrolls.status, "validated")));
+      const affected = Array.isArray(upd) ? upd[0]?.affectedRows : upd?.affectedRows;
+      if (affected === 0) throw new BadRequestException("Ce bulletin est deja paye.");
+      await this.funds!.recordMovement(tx, {
+        fundId,
+        orgId: org,
+        direction: "debit",
+        amount: current.netSalary,
+        currencyId,
+        movementDate: today,
+        sourceType: "payroll",
+        sourceId: id,
+        propertyId: null,
+        paymentMethod: paymentMethod ?? null,
+        note: `Paie ${current.period} - bulletin #${id}`,
+        userId: paidBy ?? null,
+      });
+      await this.ledger.post(
+        {
+          date: today,
+          reference: `PAYROLL-FUND-${id}`,
+          particulars: `Paie ${current.period} - bulletin #${id} (fonds syndic)`,
+          sourceModule: "hr_payroll_fund",
+          relatedId: String(id),
+          currencyId,
+          idempotencyKey: `payroll-fund:${id}`,
+          lines: [
+            { accountId: expenseId, side: "DEBIT", amount: Number(current.netSalary), description: "Salary expense" },
+            { accountId: creditId, side: "CREDIT", amount: Number(current.netSalary), description: "Fonds syndic" },
+          ],
+        },
+        org,
+        paidBy ?? undefined,
+      );
+    });
+    return this.findPayroll(id, org);
+  }
+
+  /**
+   * Suppression (soft delete) d un bulletin. Si le bulletin est paye par un fonds syndic, le mouvement
+   * du fonds est annule (voidBySource) et l ecriture de charge contre-passee, sinon le fonds resterait debite.
+   * Autres bulletins : comportement inchange (deleteRow).
+   */
+  async deletePayroll(id: number, orgId: number, userId?: number | null) {
+    const current = await this.findPayroll(id, orgId) as Record<string, any>;
+    if (current.fundId && String(current.status) === "paid" && this.funds) {
+      await this.funds.voidBySource("payroll", id, `Suppression du bulletin #${id}`, orgId, userId ?? null);
+      const [entry] = await this.db
+        .select({ id: journalEntries.id })
+        .from(journalEntries)
+        .where(and(eq(journalEntries.organizationId, orgId), eq(journalEntries.idempotencyKey, `payroll-fund:${id}`)))
+        .limit(1);
+      if (entry) await this.ledger.reverse(Number(entry.id), `Suppression du bulletin #${id}`, orgId, userId ?? undefined);
+    }
+    return this.deleteRow(hrPayrolls, id, orgId);
   }
 
   async generatePayroll(q: Record<string, string>) {
@@ -981,6 +1109,8 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       workedDays: this.roundNumber(workedDays),
       absenceDays: this.roundNumber(absenceDays),
       paidLeaveDays: this.roundNumber(paidLeaveDays),
+      // Fonds payeur par defaut du contrat, copie sur le bulletin (modifiable avant paiement).
+      fundId: contract?.fundId ?? null,
       status: "draft",
       notes: `Genere automatiquement depuis contrat + presence pour ${period}${taxRule ? ` (${taxRule.countryCode})` : ""}`,
     };
@@ -1452,6 +1582,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
 
   async createContract(input: CreateHrContractDto, orgId: number) {
     await this.validateContractRefs(input);
+    await this.validateFundRef(input.fundId, orgId);
     const reference = input.reference || (await this.nextContractReference(input.startDate));
     return this.createRecord(hrContracts, { ...input, reference, status: input.status || "draft" }, (id) => this.findContract(id), orgId);
   }
@@ -1459,6 +1590,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   async updateContract(id: number, input: UpdateHrContractDto, orgId: number) {
     await this.findContract(id, orgId);
     await this.validateContractRefs(input);
+    await this.validateFundRef(input.fundId, orgId);
     return this.updateRecord(hrContracts, id, input, () => this.findContract(id, orgId), orgId);
   }
 
@@ -2958,6 +3090,7 @@ ${footer}`;
       paidLeaveDays: n(input.paidLeaveDays),
       status: input.status || "draft",
       notes: input.notes ?? null,
+      fundId: input.fundId ?? null,
     };
   }
 

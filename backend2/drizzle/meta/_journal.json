@@ -2234,6 +2234,27 @@
       "when": 1783972800000,
       "tag": "0345_domus_owner_opening_balances",
       "breakpoints": true
+    },
+    {
+      "idx": 319,
+      "version": "5",
+      "when": 1784016000000,
+      "tag": "0344_domus_syndic_fund",
+      "breakpoints": true
+    },
+    {
+      "idx": 320,
+      "version": "5",
+      "when": 1784188800000,
+      "tag": "0346_domus_syndic_charges",
+      "breakpoints": true
+    },
+    {
+      "idx": 321,
+      "version": "5",
+      "when": 1784275200000,
+      "tag": "0347_hr_payroll_fund",
+      "breakpoints": true
     }
   ]
 }

@@ -1446,6 +1446,16 @@ export class CreateMaintenanceCostDto {
   @IsIn(["service", "labour", "materiel", "transport"])
   type: "service" | "labour" | "materiel" | "transport";
 
+  // Qui paie (migration 0341). syndic = debit du fonds fundId (obligatoire) a la place de la caisse.
+  @IsOptional()
+  @IsIn(["syndic", "owner_kept", "owner_fund", "manager"])
+  paidBy?: "syndic" | "owner_kept" | "owner_fund" | "manager";
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  fundId?: number;
+
   @IsString()
   @IsNotEmpty()
   description: string;
@@ -1842,6 +1852,11 @@ export const PROPERTY_EXPENSE_CATEGORIES = [
   "security",
   "cleaning",
   "legal_fees",
+  "common_electricity",
+  "common_water",
+  "guarding",
+  "elevator",
+  "common_cleaning",
   "other",
 ] as const;
 export type PropertyExpenseCategory = (typeof PROPERTY_EXPENSE_CATEGORIES)[number];
@@ -1867,10 +1882,17 @@ export class CreatePropertyExpenseDto {
   @ApiProperty({ example: "insurance", enum: PROPERTY_EXPENSE_CATEGORIES })
   @IsIn(PROPERTY_EXPENSE_CATEGORIES, {
     message:
-      "Categorie invalide. Valeurs autorisees: insurance, property_tax, hoa, maintenance_general, management_fee, security, cleaning, legal_fees, other. " +
+      "Categorie invalide. Valeurs autorisees: insurance, property_tax, hoa, maintenance_general, management_fee, security, cleaning, legal_fees, common_electricity, common_water, guarding, elevator, common_cleaning, other. " +
       "La categorie mortgage n'est pas prise en charge dans cette version, elle fera l'objet d'un ticket dedie.",
   })
   category: PropertyExpenseCategory;
+
+  // Fonds syndic qui paie cette charge (migration 0346) : debit du fonds a la place de la caisse.
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  fundId?: number;
 
   @ApiProperty({ example: "Assurance annuelle immeuble" })
   @IsString()

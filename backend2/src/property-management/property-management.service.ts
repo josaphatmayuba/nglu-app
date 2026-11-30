@@ -63,6 +63,7 @@ import { RealtimeDataPublisher } from "../realtime/realtime-data-publisher.servi
 import { SystemEmailService } from "../system-email/system-email.service";
 import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.service";
 import { LedgerService } from "../ledger/ledger.service";
+import { FundsService } from "../real-estate-funds/funds.service";
 import { ProjectsService } from "../projects/projects.service";
 import { WorkflowService } from "../workflow/workflow.service";
 import { InvalidPhoneNumberError, normalizePhoneE164, normalizePhoneE164Strict } from "../common/phone.util";
@@ -198,6 +199,8 @@ export class PropertyManagementService implements OnModuleInit {
     @Optional() private readonly audit?: AuditService,
     // Desactivation des liens de signature a la resiliation (best-effort).
     @Optional() private readonly contracts?: ContractsService,
+    // Fonds syndic : debit du fonds pour les charges et versements de maintenance paid_by=syndic (migration 0346).
+    @Optional() private readonly funds?: FundsService,
   ) {}
 
   /** Approuve les versements en attente d un cout de maintenance ; comptabilise a l'approbation finale. */
@@ -7284,6 +7287,11 @@ export class PropertyManagementService implements OnModuleInit {
       : PropertyManagementService.toCents(input.plannedAmount);
     if (paidC > plannedC) throw new BadRequestException("Le montant paye depasse le montant prevu.");
     const fx = PropertyManagementService.normalizeCostFx(input);
+    if (input.paidBy === "syndic") {
+      if (!input.fundId) throw new BadRequestException("Un fonds syndic est obligatoire quand le syndic paie.");
+      if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
+      await this.funds.assertFundUsable(input.fundId, orgId);
+    }
 
     // Projet analytique du chantier (pour ventiler la depense au grand livre).
     const [ticket] = await this.db
@@ -7313,6 +7321,8 @@ export class PropertyManagementService implements OnModuleInit {
       notes: input.notes ?? null,
       receiptUrl,
       projectId,
+      ...(input.paidBy ? { paidBy: input.paidBy } : {}),
+      ...(input.fundId ? { fundId: input.fundId } : {}),
       ...(fx ?? {}),
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
@@ -7321,26 +7331,39 @@ export class PropertyManagementService implements OnModuleInit {
 
     // Paye initial > 0 : un versement = une sortie de caisse. 0 : rien n est comptabilise.
     if (paidC > 0) {
-      await this.recordMaintenanceCostPayment(
-        {
-          id: maintenanceCostId,
-          ticketId,
-          type: input.type,
-          description: input.description,
-          vendorName: input.vendorName ?? null,
-          currencyId: input.currencyId ?? null,
-          projectId,
-        },
-        {
-          amountCents: paidC,
-          paymentMethod: input.paymentMethod ?? "cash",
-          paidDate: input.paymentDate ?? null,
-          notes: input.notes ?? null,
-          receiptUrl,
-        },
-        orgId,
-        userId,
-      );
+      try {
+        await this.recordMaintenanceCostPayment(
+          {
+            id: maintenanceCostId,
+            ticketId,
+            type: input.type,
+            description: input.description,
+            vendorName: input.vendorName ?? null,
+            currencyId: input.currencyId ?? null,
+            projectId,
+            paidBy: input.paidBy ?? null,
+            fundId: input.fundId ?? null,
+          },
+          {
+            amountCents: paidC,
+            paymentMethod: input.paymentMethod ?? "cash",
+            paidDate: input.paymentDate ?? null,
+            notes: input.notes ?? null,
+            receiptUrl,
+          },
+          orgId,
+          userId,
+        );
+      } catch (err) {
+        // Cout syndic dont le versement echoue (ex. solde du fonds insuffisant) : la ligne ne reste pas active.
+        if (input.paidBy === "syndic") {
+          await this.db
+            .update(realEstateMaintenanceCosts)
+            .set({ isActive: 0, updatedAt: sql`CURRENT_TIMESTAMP` })
+            .where(and(eq(realEstateMaintenanceCosts.id, maintenanceCostId), eq(realEstateMaintenanceCosts.organizationId, orgId)));
+        }
+        throw err;
+      }
     }
 
     // SMS proprietaire (best-effort, n'echoue jamais) : un cout de travaux a ete enregistre.
@@ -7356,7 +7379,7 @@ export class PropertyManagementService implements OnModuleInit {
 
   // Un versement = l evenement comptable : ecriture legacy + ecriture ledger (relatedId mp:<id>) + approbation.
   private async recordMaintenanceCostPayment(
-    cost: { id: number; ticketId: number; type: string; description: string; vendorName: string | null; currencyId: number | null; projectId: number | null },
+    cost: { id: number; ticketId: number; type: string; description: string; vendorName: string | null; currencyId: number | null; projectId: number | null; paidBy?: string | null; fundId?: number | null },
     pay: { amountCents: number; paymentMethod: string; paidDate: string | null; notes: string | null; receiptUrl: string | null },
     orgId: number,
     userId?: number,
@@ -7364,6 +7387,7 @@ export class PropertyManagementService implements OnModuleInit {
     checkRemaining = false,
   ) {
     const amountText = PropertyManagementService.fromCents(pay.amountCents);
+    const fromSyndicFund = cost.paidBy === "syndic" && !!cost.fundId;
     // Controle du reste + INSERT du versement + recalcul du paye dans UNE transaction, cout verrouille.
     // Le ledger (connexion propre) est poste apres le commit ; en cas d echec le versement est annule.
     const paymentId = await this.db.transaction(async (tx) => {
@@ -7401,6 +7425,29 @@ export class PropertyManagementService implements OnModuleInit {
         .set({ ledgerRelatedId: `mp:${newId}`, idempotencyKey: `maintenance-cost-payment:${newId}` })
         .where(and(eq(realEstateMaintenanceCostPayments.id, newId), eq(realEstateMaintenanceCostPayments.organizationId, orgId)));
       await this.recalcMaintenanceCostPaid(cost.id, orgId, tx);
+      // Fonds syndic : debit dans la meme transaction (solde negatif = 400, versement annule).
+      if (fromSyndicFund) {
+        if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
+        const [tk] = await tx
+          .select({ propertyId: realEstateMaintenanceRequests.propertyId })
+          .from(realEstateMaintenanceRequests)
+          .where(eq(realEstateMaintenanceRequests.id, cost.ticketId))
+          .limit(1);
+        await this.funds.recordMovement(tx, {
+          fundId: Number(cost.fundId),
+          orgId,
+          direction: "debit",
+          amount: amountText,
+          currencyId: Number(cost.currencyId ?? 0),
+          movementDate: pay.paidDate ?? new Date().toISOString().slice(0, 10),
+          sourceType: "maintenance_payment",
+          sourceId: newId,
+          propertyId: tk?.propertyId != null ? Number(tk.propertyId) : null,
+          paymentMethod: pay.paymentMethod,
+          note: cost.description,
+          userId: userId ?? null,
+        });
+      }
       return newId;
     });
     const ledgerRelatedId = `mp:${paymentId}`;
@@ -7409,7 +7456,10 @@ export class PropertyManagementService implements OnModuleInit {
     try {
 
     // Tresorerie resolue par nom dans l org (helper unique, meme compte que les loyers).
-    const creditId = await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
+    // Fonds syndic : credit du passif Fonds syndic (solde par le mouvement du fonds), aucune sortie de caisse.
+    const creditId = fromSyndicFund
+      ? await this.funds!.counterpartAccountId(this.db, Number(cost.fundId), orgId)
+      : await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
     // Sous-compte "Maintenance" de CETTE org (isolation P2).
     const maintenanceSubAccount = await this.db
       .select({ id: subAccounts.id })
@@ -7419,7 +7469,8 @@ export class PropertyManagementService implements OnModuleInit {
     const debitId = maintenanceSubAccount[0]?.id ?? 12;
     const particulars = `${({ labour: "Labour", materiel: "Matériel", transport: "Transport" } as Record<string, string>)[cost.type] ?? "Service"}:${cost.description}${cost.vendorName ? ` — ${cost.vendorName}` : ""}`;
 
-    await this.db.insert(transactions).values({
+    // Journal legacy de caisse : saute pour un versement du fonds syndic (pas de sortie de caisse).
+    if (!fromSyndicFund) await this.db.insert(transactions).values({
       organizationId: orgId,
       date: pay.paidDate ? new Date(pay.paidDate) : sql`CURRENT_TIMESTAMP` as any,
       debitId,
@@ -7447,7 +7498,7 @@ export class PropertyManagementService implements OnModuleInit {
         lines: [
           // La charge porte le projet du chantier (ventilation analytique).
           { accountId: debitId, side: "DEBIT", amount: Number(amountText), description: "Maintenance expense", projectId: cost.projectId ?? undefined },
-          { accountId: creditId, side: "CREDIT", amount: Number(amountText), description: this.treasuryLabel(pay.paymentMethod) },
+          { accountId: creditId, side: "CREDIT", amount: Number(amountText), description: fromSyndicFund ? "Fonds syndic" : this.treasuryLabel(pay.paymentMethod) },
         ],
       },
       orgId,
@@ -7530,6 +7581,8 @@ export class PropertyManagementService implements OnModuleInit {
         vendorName: cost.vendorName ?? null,
         currencyId: cost.currencyId ?? null,
         projectId: cost.projectId ?? null,
+        paidBy: cost.paidBy ?? null,
+        fundId: cost.fundId ?? null,
       },
       {
         amountCents: amountC,
@@ -7609,6 +7662,8 @@ export class PropertyManagementService implements OnModuleInit {
     const costId = Number(payment.costId);
     const relatedId = String(payment.ledgerRelatedId ?? costId);
     const key = payment.idempotencyKey ?? `maintenance-cost-payment:${payment.id}`;
+    // Versement du fonds syndic : le mouvement du fonds est annule (contre-passe) avec le versement.
+    if (this.funds) await this.funds.voidBySource("maintenance_payment", Number(payment.id), reason, orgId);
     await this.db
       .update(realEstateMaintenanceCostPayments)
       .set({ isActive: 0, updatedAt: sql`CURRENT_TIMESTAMP` })
@@ -7727,6 +7782,11 @@ export class PropertyManagementService implements OnModuleInit {
     security: "Frais de bureau et divers",
     cleaning: "Frais de bureau et divers",
     legal_fees: "Frais de bureau et divers",
+    common_electricity: "Frais de bureau et divers",
+    common_water: "Frais de bureau et divers",
+    guarding: "Frais de bureau et divers",
+    elevator: "Maintenance",
+    common_cleaning: "Frais de bureau et divers",
     other: "Frais de bureau et divers",
   };
 
@@ -7808,19 +7868,34 @@ export class PropertyManagementService implements OnModuleInit {
     return rows[0];
   }
 
-  async createPropertyExpense(input: CreatePropertyExpenseDto, orgId: number, userId?: number) {
+  async createPropertyExpense(
+    input: CreatePropertyExpenseDto,
+    orgId: number,
+    userId?: number,
+    // Charge generee depuis une depense modele (cle d idempotence template+periode) : pas de SMS proprietaire.
+    generated?: { templateId: number; chargePeriod: string },
+  ) {
     await this.ensureActiveProperty(input.propertyId, orgId);
+    if (input.fundId) {
+      if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
+      await this.funds.assertFundUsable(input.fundId, orgId);
+    }
     if (input.unitId) {
       await this.ensureActiveUnit(input.unitId, orgId);
     }
 
     const projectId = await this.getOrCreatePropertyProject(input.propertyId, orgId, userId);
 
-    const [result] = await this.db.insert(realEstatePropertyExpenses).values({
+    // Charge payee par un fonds : INSERT + debit du fonds dans UNE transaction (solde negatif = 400, rien n est cree).
+    const insertExpense = async (tx: any) => {
+    const [ins] = await tx.insert(realEstatePropertyExpenses).values({
       organizationId: orgId,
       propertyId: input.propertyId,
       unitId: input.unitId ?? null,
       leaseId: input.leaseId ?? null,
+      fundId: input.fundId ?? null,
+      templateId: generated?.templateId ?? null,
+      chargePeriod: generated?.chargePeriod ?? null,
       category: input.category,
       description: input.description,
       amount: String(input.amount),
@@ -7843,10 +7918,33 @@ export class PropertyManagementService implements OnModuleInit {
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
+    if (input.fundId) {
+      await this.funds!.recordMovement(tx, {
+        fundId: input.fundId,
+        orgId,
+        direction: "debit",
+        amount: input.amount,
+        currencyId: Number(input.currencyId ?? 0),
+        movementDate: input.expenseDate,
+        sourceType: "property_expense",
+        sourceId: Number((ins as any).insertId),
+        propertyId: input.propertyId,
+        paymentMethod: input.paymentMethod ?? "cash",
+        note: input.description,
+        userId: userId ?? null,
+      });
+    }
+    return [ins];
+    };
+    const [result] = input.fundId ? await this.db.transaction(insertExpense) : await insertExpense(this.db);
     const expenseId = Number((result as any).insertId);
 
     // Ecriture comptable : debit charge (compte canonique de la categorie) / credit tresorerie.
-    const creditId = await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
+    // Charge payee par un fonds : le credit va au passif Fonds syndic ; le mouvement du fonds (debit
+    // Fonds syndic / credit Compte syndic) solde ce passif. Aucune sortie de caisse, aucun doublon.
+    const creditId = input.fundId
+      ? await this.funds!.counterpartAccountId(this.db, input.fundId, orgId)
+      : await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
     const accountName = PropertyManagementService.PROPERTY_EXPENSE_CATEGORY_ACCOUNT[input.category] ?? "Frais de bureau et divers";
     const debitId = await this.getOrCreateExpenseSubAccount(accountName, orgId);
 
@@ -7865,7 +7963,7 @@ export class PropertyManagementService implements OnModuleInit {
           idempotencyKey: `property-expense:${expenseId}`,
           lines: [
             { accountId: debitId, side: "DEBIT", amount: Number(input.amount), description: "Property expense", projectId: projectId ?? undefined },
-            { accountId: creditId, side: "CREDIT", amount: Number(input.amount), description: this.treasuryLabel(input.paymentMethod) },
+            { accountId: creditId, side: "CREDIT", amount: Number(input.amount), description: input.fundId ? "Fonds syndic" : this.treasuryLabel(input.paymentMethod) },
           ],
         },
         orgId,
@@ -7908,7 +8006,7 @@ export class PropertyManagementService implements OnModuleInit {
 
     // SMS proprietaire : a la creation sauf si la depense attend une approbation
     // (alors envoye par le hook post-approbation). Best-effort, jamais bloquant.
-    if (!approvalPending) {
+    if (!approvalPending && !generated) {
       try {
         await this.ownerNotifications.notifyExpenseRecorded(expenseId, orgId);
       } catch (err) {
@@ -7921,6 +8019,19 @@ export class PropertyManagementService implements OnModuleInit {
 
   async updatePropertyExpense(id: number, input: UpdatePropertyExpenseDto, orgId: number) {
     await this.ensureOrgOwned(realEstatePropertyExpenses, id, orgId, "Property expense not found.");
+    {
+      const [cur] = await this.db
+        .select({ fundId: realEstatePropertyExpenses.fundId })
+        .from(realEstatePropertyExpenses)
+        .where(and(eq(realEstatePropertyExpenses.id, id), eq(realEstatePropertyExpenses.organizationId, orgId)))
+        .limit(1);
+      if (cur?.fundId) {
+        const locked = ["amount", "currencyId", "propertyId", "expenseDate", "paymentMethod"] as const;
+        if (locked.some((k) => (input as any)[k] !== undefined)) {
+          throw new BadRequestException("Charge payee par un fonds : montant, devise, bien, date et moyen de paiement ne se modifient pas. Supprimez la charge puis recreez-la.");
+        }
+      }
+    }
     if (input.propertyId !== undefined) {
       await this.ensureActiveProperty(input.propertyId, orgId);
     }
@@ -8036,6 +8147,10 @@ export class PropertyManagementService implements OnModuleInit {
             eq(ledgerPendingEntries.relatedId, String(id)),
             eq(ledgerPendingEntries.status, "pending"),
           ));
+      }
+      // Charge payee par un fonds : le mouvement du fonds est annule (contre-passe) avec la charge.
+      if (this.funds) {
+        await this.funds.voidBySource("property_expense", id, `Suppression de la depense #${id}`, orgId, userId);
       }
     } catch (err) {
       // La liberation ne doit jamais masquer l'erreur d'origine.

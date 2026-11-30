@@ -138,7 +138,7 @@ describe("PropertyManagementService — validation de categorie (DTO)", () => {
     expect(PROPERTY_EXPENSE_CATEGORIES).not.toContain("mortgage");
   });
 
-  it("accepte les 9 categories valides", () => {
+  it("accepte les 14 categories valides", () => {
     expect(PROPERTY_EXPENSE_CATEGORIES).toEqual([
       "insurance",
       "property_tax",
@@ -148,9 +148,14 @@ describe("PropertyManagementService — validation de categorie (DTO)", () => {
       "security",
       "cleaning",
       "legal_fees",
+      "common_electricity",
+      "common_water",
+      "guarding",
+      "elevator",
+      "common_cleaning",
       "other",
     ]);
-    expect(PROPERTY_EXPENSE_CATEGORIES).toHaveLength(9);
+    expect(PROPERTY_EXPENSE_CATEGORIES).toHaveLength(14);
   });
 });
 

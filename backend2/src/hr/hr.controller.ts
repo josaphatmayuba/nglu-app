@@ -228,10 +228,10 @@ export class HrPayrollController {
   @Post(":id/submit") submit(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto) { return this.service.submitPayroll(id, body.approvedBy); }
   @Post(":id/approve") approve(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto, @Req() req: Request) { return this.service.approvePayroll(id, this.actorId(req) ?? body.approvedBy, body.comment); }
   @Post(":id/reject") reject(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto, @Req() req: Request) { return this.service.rejectPayroll(id, this.actorId(req) ?? body.approvedBy, body.comment); }
-  @Post(":id/pay") pay(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto) { return this.service.markPayrollPaid(id, body.approvedBy); }
+  @Post(":id/pay") pay(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto, @CurrentOrg() orgId: number) { return this.service.markPayrollPaid(id, body.approvedBy, orgId, body.paymentMethod); }
   @Put(":id") update(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateHrPayrollDto, @CurrentOrg() orgId: number) { return this.service.updatePayroll(id, body, orgId); }
   @Patch(":id") patch(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateHrPayrollDto, @CurrentOrg() orgId: number) { return this.service.updatePayroll(id, body, orgId); }
-  @Delete(":id") delete(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number) { return this.service.deleteRow(hrPayrolls, id, orgId); }
+  @Delete(":id") delete(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @Req() req: Request) { return this.service.deletePayroll(id, orgId, this.actorId(req)); }
 }
 
 @ApiBearerAuth()
