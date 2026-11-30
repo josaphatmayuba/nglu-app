@@ -19,7 +19,7 @@ import {
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
 import { PropertyManagementService } from "../property-management/property-management.service";
-import type { CreateOwnerRemittanceDto } from "./dto/owner-remittance.dto";
+import type { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
 
 type Db = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -223,9 +223,114 @@ export class OwnerRemittanceService {
     return {
       ownerId: owner.id,
       isSelfOwned: Number(owner.isSelfOwned) === 1,
+      is_self_owned: Number(owner.isSelfOwned) === 1,
+      mandate_start_date: owner.mandateStartDate ? String(owner.mandateStartDate).slice(0, 10) : null,
       startDate: OwnerRemittanceService.startDateOf(owner),
       balances: await this.computeBalances(this.db, owner, orgId),
     };
+  }
+
+  // ---------------------------------------------------------------- reglages
+
+  async updateSettings(ownerId: number, input: UpdateRemittanceSettingsDto, orgId: number) {
+    const owner = await this.getOwner(this.db, ownerId, orgId);
+    const set: Record<string, unknown> = {};
+    if (input.is_self_owned !== undefined) set.isSelfOwned = input.is_self_owned ? 1 : 0;
+    if (input.mandate_start_date !== undefined) set.mandateStartDate = input.mandate_start_date;
+    if (Object.keys(set).length) {
+      await this.db
+        .update(realEstateOwners)
+        .set(set as any)
+        .where(and(eq(realEstateOwners.id, ownerId), eq(realEstateOwners.organizationId, orgId)));
+    }
+    const merged = {
+      isSelfOwned: "isSelfOwned" in set ? (set.isSelfOwned as number) : Number(owner.isSelfOwned),
+      mandateStartDate: "mandateStartDate" in set ? (set.mandateStartDate as string | null) : owner.mandateStartDate,
+    };
+    return {
+      ownerId,
+      is_self_owned: Number(merged.isSelfOwned) === 1,
+      mandate_start_date: merged.mandateStartDate ? String(merged.mandateStartDate).slice(0, 10) : null,
+    };
+  }
+
+  async listOpeningBalances(ownerId: number, orgId: number) {
+    await this.getOwner(this.db, ownerId, orgId);
+    const rows = await this.db
+      .select({
+        currencyId: realEstateOwnerOpeningBalances.currencyId,
+        currencyCode: currencies.currencyCode,
+        currencySymbol: currencies.currencySymbol,
+        amount: realEstateOwnerOpeningBalances.amount,
+        asOfDate: realEstateOwnerOpeningBalances.asOfDate,
+      })
+      .from(realEstateOwnerOpeningBalances)
+      .leftJoin(currencies, eq(currencies.id, realEstateOwnerOpeningBalances.currencyId))
+      .where(and(eq(realEstateOwnerOpeningBalances.organizationId, orgId), eq(realEstateOwnerOpeningBalances.ownerId, ownerId)))
+      .orderBy(asc(realEstateOwnerOpeningBalances.currencyId));
+    return {
+      ownerId,
+      balances: rows.map((r) => ({
+        currencyId: Number(r.currencyId),
+        currencyCode: r.currencyCode ?? null,
+        currencySymbol: r.currencySymbol ?? null,
+        amount: fromCents(toCents(r.amount)),
+        asOfDate: r.asOfDate ? String(r.asOfDate).slice(0, 10) : null,
+      })),
+    };
+  }
+
+  async putOpeningBalances(ownerId: number, input: PutOpeningBalancesDto, orgId: number) {
+    const lines = input.balances ?? [];
+    const ids = lines.map((l) => l.currency_id);
+    if (new Set(ids).size !== ids.length) throw new BadRequestException("Une devise apparait plusieurs fois.");
+
+    await this.db.transaction(async (tx) => {
+      await this.getOwner(tx, ownerId, orgId, true);
+      if (ids.length) {
+        const found = await tx.select({ id: currencies.id }).from(currencies).where(inArray(currencies.id, ids));
+        const foundIds = new Set(found.map((f) => Number(f.id)));
+        if (ids.some((i) => !foundIds.has(i))) throw new BadRequestException("Devise inconnue.");
+      }
+
+      const existing = await tx
+        .select({ currencyId: realEstateOwnerOpeningBalances.currencyId, amount: realEstateOwnerOpeningBalances.amount })
+        .from(realEstateOwnerOpeningBalances)
+        .where(and(eq(realEstateOwnerOpeningBalances.organizationId, orgId), eq(realEstateOwnerOpeningBalances.ownerId, ownerId)));
+      const before = new Map(existing.map((e) => [Number(e.currencyId), toCents(e.amount)]));
+
+      // Devises dont le solde change alors que des remises actives existent deja : confirmation requise.
+      const changed = lines.filter((l) => before.get(l.currency_id) !== toCents(l.amount)).map((l) => l.currency_id);
+      if (changed.length && input.confirm !== true) {
+        const rem = await tx
+          .select({ currencyId: realEstateOwnerRemittances.currencyId })
+          .from(realEstateOwnerRemittances)
+          .where(
+            and(
+              eq(realEstateOwnerRemittances.organizationId, orgId),
+              eq(realEstateOwnerRemittances.ownerId, ownerId),
+              eq(realEstateOwnerRemittances.status, "true"),
+              inArray(realEstateOwnerRemittances.currencyId, changed),
+            ),
+          )
+          .groupBy(realEstateOwnerRemittances.currencyId);
+        if (rem.length) {
+          throw new ConflictException(
+            `Des remises existent deja pour la devise ${rem.map((r) => r.currencyId).join(", ")} : confirmer avec confirm=true pour modifier le solde d ouverture.`,
+          );
+        }
+      }
+
+      for (const l of lines) {
+        const amount = fromCents(toCents(l.amount));
+        const asOf = l.as_of_date ?? null;
+        await tx
+          .insert(realEstateOwnerOpeningBalances)
+          .values({ organizationId: orgId, ownerId, currencyId: l.currency_id, amount, asOfDate: asOf } as any)
+          .onDuplicateKeyUpdate({ set: { amount, asOfDate: asOf } as any });
+      }
+    });
+    return this.listOpeningBalances(ownerId, orgId);
   }
 
   // ---------------------------------------------------------------- comptabilite

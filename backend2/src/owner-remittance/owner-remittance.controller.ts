@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Param, ParseIntPipe, Post, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, ForbiddenException, Get, Param, ParseIntPipe, Patch, Post, Put, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
 import { CurrentDomusProperty, type DomusPropertyScope } from "../auth/decorators/domus-property-scope.decorator";
@@ -8,7 +8,7 @@ import { Permissions } from "../auth/decorators/permissions.decorator";
 import { DomusPropertyGuard } from "../auth/guards/domus-property.guard";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { PermissionsGuard } from "../auth/guards/permissions.guard";
-import { CreateOwnerRemittanceDto, VoidOwnerRemittanceDto } from "./dto/owner-remittance.dto";
+import { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto, VoidOwnerRemittanceDto } from "./dto/owner-remittance.dto";
 import { OwnerRemittanceService } from "./owner-remittance.service";
 
 // Un utilisateur limite a certains biens ne voit pas le compte proprietaire (il couvre tous les biens du proprietaire).
@@ -29,6 +29,37 @@ export class OwnerRemittanceController {
   balance(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentDomusProperty() scope: DomusPropertyScope) {
     assertFullScope(scope);
     return this.service.getBalance(id, orgId);
+  }
+
+  @Patch(":id/remittance-settings")
+  @Permissions("update-propertyManagement")
+  settings(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: UpdateRemittanceSettingsDto,
+    @CurrentOrg() orgId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    assertFullScope(scope);
+    return this.service.updateSettings(id, body, orgId);
+  }
+
+  @Get(":id/opening-balances")
+  @Permissions("readAll-propertyManagement")
+  openingBalances(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentDomusProperty() scope: DomusPropertyScope) {
+    assertFullScope(scope);
+    return this.service.listOpeningBalances(id, orgId);
+  }
+
+  @Put(":id/opening-balances")
+  @Permissions("update-propertyManagement")
+  putOpeningBalances(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: PutOpeningBalancesDto,
+    @CurrentOrg() orgId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    assertFullScope(scope);
+    return this.service.putOpeningBalances(id, body, orgId);
   }
 
   @Get(":id/remittances")

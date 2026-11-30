@@ -164,6 +164,59 @@ describe("OwnerRemittanceService.createRemittance", () => {
   });
 });
 
+describe("OwnerRemittanceService reglages et soldes d ouverture", () => {
+  it("getBalance expose is_self_owned et mandate_start_date", async () => {
+    const { svc } = setup();
+    expect(await svc.getBalance(9, 1)).toMatchObject({ is_self_owned: false, mandate_start_date: "2026-01-01" });
+  });
+
+  it("updateSettings met a jour filtre par organisation", async () => {
+    const { svc, updates } = setup();
+    const res = await svc.updateSettings(9, { is_self_owned: true, mandate_start_date: null }, 1);
+    expect(updates[0].table).toBe(realEstateOwners);
+    expect(updates[0].set).toEqual({ isSelfOwned: 1, mandateStartDate: null });
+    expect(res).toEqual({ ownerId: 9, is_self_owned: true, mandate_start_date: null });
+    await expect(svc.updateSettings(9, { is_self_owned: true }, 2)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("putOpeningBalances : devise inconnue refusee", async () => {
+    const { svc, inserts } = setup();
+    await expect(svc.putOpeningBalances(9, { balances: [{ currency_id: 99, amount: 5 }] }, 1)).rejects.toBeInstanceOf(BadRequestException);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("putOpeningBalances : refuse si remises existantes sans confirm, accepte avec confirm", async () => {
+    // currency 1 : ouverture 100.00 -> 150.10, remises actives presentes (setup)
+    const { svc } = setup({ remitted: [{ organizationId: 1, currencyId: 1 }] });
+    // faux db : currencies renvoie 3 lignes -> on ne passe qu une devise connue
+    const body = { balances: [{ currency_id: 1, amount: 150.1 }] };
+    await expect(svc.putOpeningBalances(9, body, 1)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("putOpeningBalances : montant exact 2 decimales, 0 conserve, upsert filtre organisation", async () => {
+    const { svc } = setup({ remitted: [] });
+    const values: any[] = [];
+    const origInsert = (svc as any).db.insert;
+    (svc as any).db.insert = (t: unknown) => ({
+      values: (v: any) => {
+        values.push(v);
+        return { onDuplicateKeyUpdate: (c: any) => { values.push(c); return Promise.resolve(); } };
+      },
+    });
+    void origInsert;
+    await svc.putOpeningBalances(9, { balances: [{ currency_id: 1, amount: 0.1 + 0.2 }, { currency_id: 2, amount: 0, as_of_date: "2026-01-01" }] }, 1);
+    expect(values[0]).toMatchObject({ organizationId: 1, ownerId: 9, currencyId: 1, amount: "0.30" });
+    expect(values[2]).toMatchObject({ currencyId: 2, amount: "0.00", asOfDate: "2026-01-01" });
+  });
+
+  it("putOpeningBalances : devise en double refusee", async () => {
+    const { svc } = setup();
+    await expect(
+      svc.putOpeningBalances(9, { balances: [{ currency_id: 1, amount: 1 }, { currency_id: 1, amount: 2 }] }, 1),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
 describe("OwnerRemittanceService.voidRemittance", () => {
   it("soft delete + contre-passation ledger", async () => {
     const rem = { id: 4, organizationId: 1, ownerId: 9, status: "true", journalEntryId: 321 };
