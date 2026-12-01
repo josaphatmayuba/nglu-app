@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Camera,
@@ -32,6 +33,8 @@ import { Lightbox } from "../components/Lightbox.jsx";
 import { AuthImg } from "../components/AuthImg.jsx";
 import { takeMaintenancePrefill } from "./reservationPrefill.js";
 import { t, tf } from "../i18n.js";
+import { checkStats, convertNotes, detectNotesMode, findDuplicateCost, parseNotes, serializeNotes, toggleNoteLine } from "../costNotes.js";
+import { convertCents, costOverrunWarning, currencyKey, formatPercent, fromCents, sumBudgetRows, ticketBudgetRows, toCents } from "../budgetOverrun.js";
 
 const VIEWS = [
   { key: "kanban", label: t("Kanban"), icon: Columns3 },
@@ -82,6 +85,8 @@ const emptyCost = {
   type: "service",
   description: "",
   amount: "",
+  plannedAmount: "",
+  paidTouched: false,
   currencyId: "",
   supplierId: "",
   vendorName: "",
@@ -89,6 +94,11 @@ const emptyCost = {
   paymentMethod: "cash",
   paymentDate: "",
   notes: "",
+  // Devise d'origine (si la devise choisie differe de celle du ticket) : taux = unites d'origine pour 1 devise du ticket.
+  originalAmount: "",
+  exchangeRate: "",
+  exchangeRateDate: "",
+  plannedTouched: false,
 };
 
 const statusKey = (status) => (status === "resolved" ? "done" : status || "open");
@@ -122,6 +132,7 @@ function spentEntries(ticket, fallbackSymbol) {
   }
   const list = Array.isArray(raw)
     ? raw.map((e) => ({
+        currencyId: e.currencyId ?? null,
         symbol: cleanCurrencySymbol({ currencySymbol: e.symbol }) || fallbackSymbol,
         amount: Number(e.amount || 0),
       }))
@@ -129,8 +140,56 @@ function spentEntries(ticket, fallbackSymbol) {
   const filtered = list.filter((e) => e.amount > 0);
   if (filtered.length) return filtered;
   const spent = Number(ticket?.spentCost || 0);
-  return spent > 0 ? [{ symbol: fallbackSymbol, amount: spent }] : [];
+  return spent > 0 ? [{ currencyId: null, symbol: fallbackSymbol, amount: spent }] : [];
 }
+
+// Budget par devise d'un ticket (estime vs depense, rapproche par currencyId).
+function buildTicketBudget(ticket, sym, defaultCurrencyId) {
+  const ticketCurrencyId = toId(ticket.currencyId) ?? toId(defaultCurrencyId) ?? null;
+  return ticketBudgetRows({
+    estimatedCost: ticket.estimatedCost,
+    ticketCurrencyId,
+    ticketSymbol: sym,
+    spent: spentEntries(ticket, sym),
+  });
+}
+
+// Barre + badge de budget (une ligne par devise ayant un estime). Rien si pas d'estime.
+function BudgetMeter({ rows }) {
+  const list = (rows || []).filter((r) => r.status !== "none");
+  if (!list.length) return null;
+  return list.map((row) => {
+    const width = Math.min(100, Math.max(0, row.percent));
+    const label = row.status === "over"
+      ? tf(t("Dépassé de {amount} (+{pct} %)"), { amount: moneyExact(row.diffCents / 100, row.symbol), pct: formatPercent(row.overPercent) })
+      : tf(t("{pct} % du budget"), { pct: formatPercent(row.percent) });
+    return (
+      <div className={`budget-meter budget-${row.status}`} key={row.key}>
+        <div className="budget-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(width)} aria-label={t("Budget consommé")}>
+          <span style={{ width: `${width}%` }} />
+        </div>
+        <span className="budget-badge">{label}</span>
+      </div>
+    );
+  });
+}
+
+// Liste par devise {symbol, amount} depuis un JSON renvoye par le backend (prevu / reste a payer).
+function currencyEntries(raw, fallbackSymbol) {
+  let list = raw;
+  if (typeof list === "string") {
+    try { list = JSON.parse(list); } catch { list = null; }
+  }
+  return Array.isArray(list)
+    ? list.map((e) => ({
+        symbol: cleanCurrencySymbol({ currencySymbol: e.symbol }) || fallbackSymbol,
+        amount: Number(e.amount || 0),
+      }))
+    : [];
+}
+
+const remainingEntries = (ticket, fallbackSymbol) =>
+  currencyEntries(ticket?.remainingByCurrency, fallbackSymbol).filter((e) => e.amount > 0);
 
 export function Maintenance() {
   const dateRange = useDateRange();
@@ -187,7 +246,7 @@ export function Maintenance() {
 
   const loading = maintenanceApi.loading || propertiesApi.loading || unitsApi.loading;
   const error = maintenanceApi.error || propertiesApi.error || unitsApi.error;
-  const tickets = useMemo(() => {
+  const baseTickets = useMemo(() => {
     const raw = maintenanceApi.data;
     const list = Array.isArray(raw) ? raw : raw?.data || [];
     return list.map((ticket) => ({ ...ticket, status: statusKey(ticket.status) }));
@@ -208,6 +267,12 @@ export function Maintenance() {
     return fromId || cleanCurrencySymbol(ticket) || currency.defaultCurrencySymbol;
   }, [currency]);
 
+  // Tickets enrichis du budget par devise (estime vs depense, rapproche par currencyId).
+  const tickets = useMemo(
+    () => baseTickets.map((ticket) => ({ ...ticket, budget: buildTicketBudget(ticket, costSymbol(ticket), currency.defaultCurrencyId) })),
+    [baseTickets, costSymbol, currency.defaultCurrencyId],
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return tickets.filter((ticket) => {
@@ -225,23 +290,8 @@ export function Maintenance() {
   const urgentTickets = tickets.filter(isUrgent);
   const inProgressTickets = tickets.filter((ticket) => ticket.status === "in_progress");
   const doneTickets = tickets.filter(isDone);
-  // Totaux estimé + dépensé GROUPÉS par devise (SIFA : jamais de somme inter-devises).
-  const costTotalsByCurrency = useMemo(() => {
-    const map = new Map();
-    tickets.forEach((ticket) => {
-      const sym = costSymbol(ticket);
-      const est = map.get(sym) || { symbol: sym, estimated: 0, spent: 0 };
-      est.estimated += Number(ticket.estimatedCost || 0);
-      map.set(sym, est);
-      // Dépense ventilée par devise réelle du coût (peut différer de la devise du ticket).
-      spentEntries(ticket, sym).forEach((e) => {
-        const cur = map.get(e.symbol) || { symbol: e.symbol, estimated: 0, spent: 0 };
-        cur.spent += e.amount;
-        map.set(e.symbol, cur);
-      });
-    });
-    return [...map.values()].filter((c) => c.estimated || c.spent);
-  }, [tickets, costSymbol]);
+  // Totaux estimé + dépensé GROUPÉS par devise (currencyId ; jamais de somme inter-devises).
+  const costTotalsByCurrency = useMemo(() => sumBudgetRows(tickets.map((ticket) => ticket.budget)), [tickets]);
 
   const filterChips = [
     { key: "all", label: t("Tous"), count: tickets.length },
@@ -371,11 +421,15 @@ export function Maintenance() {
     setBusy(true);
     setActionError("");
     try {
+      // Prevu = engagement ; paye = seul montant qui sort de la caisse (defaut = prevu).
+      const planned = toMoney(form.plannedAmount);
+      const paid = form.paidTouched ? toMoney(form.amount) : planned;
       const payload = {
         type: form.type || "service",
         description: form.description?.trim(),
-        amount: toMoney(form.amount),
-        currencyId: toId(form.currencyId) ?? toId(ticket.currencyId) ?? toId(currency.defaultCurrencyId),
+        plannedAmount: planned,
+        amount: paid,
+        currencyId: toId(ticket.currencyId) ?? toId(currency.defaultCurrencyId) ?? toId(form.currencyId),
         supplierId: toId(form.supplierId) ?? undefined,
         vendorName: form.vendorName?.trim() || undefined,
         workerName: form.workerName?.trim() || undefined,
@@ -383,7 +437,17 @@ export function Maintenance() {
         paymentDate: form.paymentDate || undefined,
         notes: form.notes?.trim() || undefined,
       };
-      if (!payload.description || !payload.amount) throw new Error(t("Description et montant obligatoires."));
+      const ticketCurId = toId(ticket.currencyId) ?? toId(currency.defaultCurrencyId);
+      if (toId(form.currencyId) && ticketCurId && toId(form.currencyId) !== ticketCurId) {
+        if (!(toMoney(form.originalAmount) > 0) || !(toMoney(form.exchangeRate) > 0)) throw new Error(t("Montant d'origine et taux obligatoires pour une autre devise."));
+        payload.originalAmount = toMoney(form.originalAmount);
+        payload.originalCurrencyId = toId(form.currencyId);
+        payload.exchangeRate = toMoney(form.exchangeRate);
+        payload.exchangeRateDate = form.exchangeRateDate || todayLocal();
+      }
+      if (!payload.description || !planned) throw new Error(t("Description et montant prévu obligatoires."));
+      if (paid < 0) throw new Error(t("Le montant payé ne peut pas être négatif."));
+      if (toCents(paid) > toCents(planned)) throw new Error(t("Le montant payé ne peut pas dépasser le montant prévu."));
       await api.addMaintenanceCost(ticket.id, payload);
       setCostModal(null);
       await maintenanceApi.reload();
@@ -503,9 +567,14 @@ export function Maintenance() {
         {costTotalsByCurrency.length === 0
           ? <div className="ops-score"><span>{t("Cout estime total")}</span><b>{moneyExact(0, currency.defaultCurrencySymbol)}</b></div>
           : costTotalsByCurrency.map((c) => (
-              <div className="ops-score" key={c.symbol}>
+              <div className="ops-score budget-summary-row" key={c.key}>
                 <span>{tf("Couts {sym}", {sym: c.symbol})}</span>
-                <b>{moneyExact(c.estimated, c.symbol)} {t("estimé")}{c.spent > 0 ? ` · ${moneyExact(c.spent, c.symbol)} ${t("dépensé")}` : ""}</b>
+                <b>
+                  {moneyExact(c.estimatedCents / 100, c.symbol)} {t("estimé")}
+                  {c.spentCents > 0 ? ` · ${moneyExact(c.spentCents / 100, c.symbol)} ${t("dépensé")}` : ""}
+                  {c.status === "over" && <span className="budget-badge budget-over">{tf(t("Dépassé de {amount} (+{pct} %)"), { amount: moneyExact(c.diffCents / 100, c.symbol), pct: formatPercent(c.overPercent) })}</span>}
+                  {c.status === "warn" && <span className="budget-badge budget-warn">{tf(t("{pct} % du budget"), { pct: formatPercent(c.percent) })}</span>}
+                </b>
               </div>
             ))}
         <div className="ops-track"><span style={{ width: `${Math.min(100, urgentTickets.length * 20)}%` }} /></div>
@@ -544,6 +613,7 @@ export function Maintenance() {
           error={actionError}
           onClose={() => { setCostModal(null); setActionError(""); }}
           onSave={saveCost}
+          onChanged={maintenanceApi.reload}
         />
       )}
 
@@ -586,7 +656,7 @@ function Metric({ icon, tone, label, value, danger, success }) {
   );
 }
 
-function KanbanView({ tickets, busyId, menuId, setMenuId, onAdvance, onStatusChange, onEdit, onDelete, onCost, onPhotos, onOpen }) {
+function KanbanView({ tickets, busyId, menuId, setMenuId, costSymbol, onAdvance, onStatusChange, onEdit, onDelete, onCost, onPhotos, onOpen }) {
   return (
     <div className="maintenance-kanban">
       {COLUMNS.map((column) => {
@@ -606,6 +676,7 @@ function KanbanView({ tickets, busyId, menuId, setMenuId, onAdvance, onStatusCha
                   compact
                   busy={busyId === ticket.id}
                   menuOpen={menuId === ticket.id}
+                  costSymbol={costSymbol}
                   onMenu={() => setMenuId(menuId === ticket.id ? null : ticket.id)}
                   onAdvance={onAdvance}
                   onEdit={() => onEdit(ticket)}
@@ -632,6 +703,7 @@ function TicketCard({ ticket, compact = false, busy, menuOpen, costSymbol, onMen
   const next = NEXT_STATUS[ticket.status];
   const sym = costSymbol ? costSymbol(ticket) : undefined;
   const spent = spentEntries(ticket, sym);
+  const remaining = remainingEntries(ticket, sym);
   return (
     <article
       className={`ticket-card maintenance-ticket ${urgent ? "urgent" : ""} ${done ? "done" : ""}`}
@@ -668,7 +740,11 @@ function TicketCard({ ticket, compact = false, busy, menuOpen, costSymbol, onMen
         {spent.map((e) => (
           <span key={e.symbol} title={t("Coût réel déjà dépensé")}><CircleDollarSign size={14} /> {moneyExact(e.amount, e.symbol)} {t("dépensé")}</span>
         ))}
+        {remaining.map((e) => (
+          <span key={"r" + e.symbol} title={t("Prévu moins payé")}><CircleDollarSign size={14} /> {moneyExact(e.amount, e.symbol)} {t("reste à payer")}</span>
+        ))}
       </div>
+      <BudgetMeter rows={ticket.budget} />
       {next && (
         <button className="immo-btn maintenance-next" disabled={busy} onClick={(e) => { e.stopPropagation(); onAdvance(ticket); }}>
           {busy ? "..." : tf(t("Passer a {status}"), {status: STATUS_LABEL[next]})}
@@ -743,6 +819,7 @@ function TicketPhotoStrip({ ticket }) {
 function TicketDetailModal({ ticket, costSymbol, onClose, onEdit, onCost }) {
   const sym = costSymbol ? costSymbol(ticket) : undefined;
   const spent = spentEntries(ticket, sym);
+  const remaining = remainingEntries(ticket, sym);
   return (
     <Modal
       title={ticket.title}
@@ -776,7 +853,11 @@ function TicketDetailModal({ ticket, costSymbol, onClose, onEdit, onCost }) {
             {spent.map((e) => (
               <DetailRow key={e.symbol} icon={<CircleDollarSign size={14} />} label={t("Depense")} value={moneyExact(e.amount, e.symbol)} />
             ))}
+            {remaining.map((e) => (
+              <DetailRow key={"r" + e.symbol} icon={<CircleDollarSign size={14} />} label={t("Reste à payer")} value={moneyExact(e.amount, e.symbol)} />
+            ))}
           </div>
+          <BudgetMeter rows={ticket.budget} />
           {!spent.length && <p className="muted">{t("Aucun cout enregistre.")}</p>}
           <div className="maintenance-detail-cost-actions">
             <button type="button" className="btn" onClick={() => onCost?.(ticket, "add")}>
@@ -843,7 +924,10 @@ function TableView({ tickets, currencySymbol, costSymbol, onEdit, onDelete, onCo
               <td>{assigneeName(ticket) || t("Non assigne")}</td>
               <td>{compactDate(ticketDate(ticket))}</td>
               <td className="r">{moneyExact(ticket.estimatedCost, sym)}</td>
-              <td className="r">{spent.length ? spent.map((e) => <div key={e.symbol}>{moneyExact(e.amount, e.symbol)}</div>) : <span className="muted">-</span>}</td>
+              <td className="r">
+                {spent.length ? spent.map((e) => <div key={e.symbol}>{moneyExact(e.amount, e.symbol)}</div>) : <span className="muted">-</span>}
+                <BudgetMeter rows={ticket.budget} />
+              </td>
               <td className="r">
                 <button className="immo-link" onClick={() => onCost(ticket, "view")}>{t("Couts")}</button>
                 <button className="immo-link" onClick={() => onEdit(ticket)}>{t("Modifier")}</button>
@@ -1038,46 +1122,325 @@ function TicketModal({ value, properties, units, currencyOptions, defaultCurrenc
   );
 }
 
-function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCurrencySymbol, supplierOptions, busy, error, onClose, onSave }) {
+const costMethodOptions = () => [["cash", t("Cash")], ["bank", t("Banque")], ["mobile_money", t("Mobile money")], ["cheque", t("Cheque")]];
+const costMethodLabel = (method) => costMethodOptions().find(([key]) => key === method)?.[1] || method;
+
+const PAY_STATUS_LABEL = { unpaid: "Non payé", partial: "Partiel", paid: "Payé" };
+
+function todayLocal() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCurrencySymbol, supplierOptions, busy, error, onClose, onSave, onChanged }) {
   const costsApi = useApi(() => api.maintenanceCosts(ticket.id), [ticket.id]);
+  const confirm = useConfirm();
   const [form, setForm] = useState({ ...emptyCost, currencyId: ticket.currencyId || defaultCurrencyId || "" });
   const set = (patch) => setForm((current) => ({ ...current, ...patch }));
+  // Versement en cours de saisie (une seule ligne a la fois) et lignes dont les versements sont deployes.
+  const [payForm, setPayForm] = useState(null);
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState("");
+  const [openPayments, setOpenPayments] = useState({});
+  const [detailId, setDetailId] = useState(null);
   const costs = Array.isArray(costsApi.data) ? costsApi.data : costsApi.data?.data || [];
+  const detailCost = detailId ? costs.find((c) => c.id === detailId) : null;
   // Noms d'intervenants déjà saisis, pour l'autocomplétion du champ "Intervenant".
   const workerNames = [...new Set(costs.map((c) => c.workerName).filter(Boolean))];
   // Symbole porté par le coût lui-même (repli sur la devise par défaut).
   const costSym = (cost) => cleanCurrencySymbol(cost) || defaultCurrencySymbol;
-  // Total GROUPÉ par devise (SIFA : pas de somme inter-devises).
+  // Devise du coût : currencyId du coût, sinon celle du ticket, sinon la devise par défaut.
+  const costCurKey = (cost) => currencyKey(toId(cost.currencyId) ?? toId(ticket.currencyId) ?? toId(defaultCurrencyId), costSym(cost));
+  // Totaux Prévu / Payé / Reste GROUPÉS par devise (currencyId ; SIFA : pas de somme inter-devises).
   const totalsByCur = [...costs.reduce((map, cost) => {
-    const sym = costSym(cost);
-    map.set(sym, (map.get(sym) || 0) + Number(cost.amount || 0));
+    const key = costCurKey(cost);
+    const cur = map.get(key) || { sym: costSym(cost), planned: 0, paid: 0, remaining: 0 };
+    cur.planned += toCents(cost.plannedAmount);
+    cur.paid += toCents(cost.paidAmount);
+    cur.remaining += toCents(cost.remainingAmount);
+    map.set(key, cur);
     return map;
   }, new Map()).entries()];
+
+  // Sous-totaux par categorie puis par devise (jamais de somme inter-devises).
+  const typeSubtotals = COST_TYPES().map(([type, label]) => {
+    const map = new Map();
+    costs.filter((c) => (c.type || "service") === type).forEach((cost) => {
+      const key = costCurKey(cost);
+      const cur = map.get(key) || { sym: costSym(cost), planned: 0, paid: 0 };
+      cur.planned += toCents(cost.plannedAmount);
+      cur.paid += toCents(cost.paidAmount);
+      map.set(key, cur);
+    });
+    return { type, label, entries: [...map.entries()] };
+  }).filter((row) => row.entries.length > 0);
+
+  const reloadAll = async () => {
+    await costsApi.reload();
+    if (onChanged) await onChanged();
+  };
+
+  const startPayment = (cost) => {
+    setPayError("");
+    setPayForm({
+      costId: cost.id,
+      amount: cost.remainingAmount,
+      paymentDate: todayLocal(),
+      paymentMethod: cost.paymentMethod || "cash",
+      file: null,
+    });
+  };
+
+  const submitPayment = async () => {
+    const cost = costs.find((c) => c.id === payForm.costId);
+    const amount = Number(payForm.amount);
+    if (!(amount > 0)) { setPayError(t("Montant du versement invalide.")); return; }
+    if (cost && toCents(amount) > toCents(cost.remainingAmount)) { setPayError(t("Le versement dépasse le reste à payer.")); return; }
+    setPayBusy(true);
+    setPayError("");
+    try {
+      await api.addMaintenanceCostPayment(
+        payForm.costId,
+        { amount: payForm.amount, paymentMethod: payForm.paymentMethod, paymentDate: payForm.paymentDate || undefined },
+        payForm.file,
+      );
+      setPayForm(null);
+      await reloadAll();
+    } catch (err) {
+      setPayError(err.message || String(err));
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  const removePayment = async (payment, cost) => {
+    if (!(await confirm({
+      title: t("Supprimer le versement"),
+      message: tf(t("Supprimer ce versement de {amount} ? L'écriture comptable sera annulée."), { amount: moneyExact(payment.amount, costSym(cost)) }),
+      confirmLabel: t("Supprimer"),
+      danger: true,
+    }))) return;
+    setPayError("");
+    try {
+      await api.deleteMaintenanceCostPayment(payment.id);
+      await reloadAll();
+    } catch (err) {
+      setPayError(err.message || String(err));
+    }
+  };
+
+  const paidValue = form.paidTouched ? form.amount : form.plannedAmount;
+  const formCurrency = currencyOptions.find((o) => String(o.value) === String(form.currencyId));
+  const ticketCurId = String(ticket.currencyId || defaultCurrencyId || "");
+  const ticketCurrency = currencyOptions.find((o) => String(o.value) === ticketCurId);
+  const ticketSym = ticketCurrency?.symbol || ticketCurrency?.label || defaultCurrencySymbol;
+  const originSym = formCurrency?.symbol || formCurrency?.label || "";
+  // Devise choisie differente de celle du ticket : montant d'origine + taux (1 devise du ticket = taux devises d'origine).
+  const isConv = Boolean(form.currencyId) && Boolean(ticketCurId) && String(form.currencyId) !== ticketCurId;
+  const formSym = isConv ? ticketSym : (formCurrency?.symbol || formCurrency?.label || defaultCurrencySymbol);
+  const setConv = (patch) => setForm((current) => {
+    const next = { ...current, ...patch };
+    const nextIsConv = Boolean(next.currencyId) && Boolean(ticketCurId) && String(next.currencyId) !== ticketCurId;
+    if (!nextIsConv) {
+      // Retour a la devise du ticket : plus de conversion, on vide origine / taux (jamais envoyes).
+      next.originalAmount = "";
+      next.exchangeRate = "";
+      next.exchangeRateDate = "";
+      next.plannedTouched = false;
+      return next;
+    }
+    const cents = convertCents(next.originalAmount, next.exchangeRate);
+    if (!current.plannedTouched && cents !== null) next.plannedAmount = fromCents(cents);
+    return next;
+  });
+  const convCents = isConv ? convertCents(form.originalAmount, form.exchangeRate) : null;
+  const duplicate = form.description && form.plannedAmount ? findDuplicateCost(costs, form) : null;
+  // Budget du ticket (meme devise que le ticket) : prevu saisi + deja depense (couts charges) vs estime. Non bloquant.
+  const ticketKey = currencyKey(toId(ticketCurId), ticketSym);
+  const spentSoFar = costs.reduce((sum, cost) => (costCurKey(cost) === ticketKey ? sum + toCents(cost.paidAmount) : sum), 0);
+  const overrun = !costsApi.error && !costsApi.loading
+    ? costOverrunWarning({ estimatedCents: toCents(ticket.estimatedCost), spentCents: spentSoFar, plannedCents: toCents(form.plannedAmount) })
+    : null;
+
+  // 7 : modification du prevu (jamais sous le deja paye).
+  const [planEdit, setPlanEdit] = useState(null);
+  const submitPlanEdit = async () => {
+    const cost = costs.find((c) => c.id === planEdit.costId);
+    const planned = Number(planEdit.value);
+    if (!(planned > 0)) { setPlanEdit((cur) => ({ ...cur, error: t("Montant prévu invalide.") })); return; }
+    if (cost && toCents(planned) < toCents(cost.paidAmount)) {
+      setPlanEdit((cur) => ({ ...cur, error: tf(t("Le prévu ne peut pas être inférieur au payé ({paid})."), { paid: moneyExact(cost.paidAmount, costSym(cost)) }) }));
+      return;
+    }
+    setPlanEdit((cur) => ({ ...cur, busy: true, error: "" }));
+    try {
+      await api.updateMaintenanceCost(planEdit.costId, { plannedAmount: planned });
+      setPlanEdit(null);
+      await reloadAll();
+    } catch (err) {
+      setPlanEdit((cur) => ({ ...cur, busy: false, error: err.message || String(err) }));
+    }
+  };
+
   return (
     <Modal title={tf(t("Couts - {title}"), {title: ticket.title})} subtitle={ticket.propertyName || ""} icon={<CircleDollarSign size={20} />} className="domus-property-modal" onClose={onClose}>
       <div className="domus-property-form">
         <FormSection icon={<Eye size={14} />} title={t("Couts existants")}>
-          {costsApi.loading ? <p className="muted">{t("Chargement...")}</p> : (
-            <div className="maintenance-cost-list">
-              {costs.map((cost) => (
-                <div key={cost.id}>
-                  <strong>{cost.description}</strong>
-                  <span>{moneyExact(cost.amount, costSym(cost))} - {cost.workerName || cost.vendorName || cost.type}</span>
-                </div>
-              ))}
+          {costsApi.loading ? <p className="muted">{t("Chargement...")}</p> : costsApi.error ? (
+            <div className="api-error" role="alert">
+              <p>{t("Impossible de charger les coûts.")} {String(costsApi.error?.message || costsApi.error)}</p>
+              <button type="button" className="btn" onClick={() => costsApi.reload()}>{t("Réessayer")}</button>
+            </div>
+          ) : (
+            <div className="mcost-list">
+              {costs.map((cost) => {
+                const sym = costSym(cost);
+                const payments = Array.isArray(cost.payments) ? cost.payments : [];
+                const status = cost.paymentStatus || "paid";
+                const canPay = mode !== "view" && toCents(cost.remainingAmount) > 0;
+                return (
+                  <div
+                    className="mcost-card mcost-card-click"
+                    key={cost.id}
+                    onClick={(e) => { if (!e.target.closest("button,input,select,textarea,a,label,.mcost-payform,.mcost-payments")) setDetailId(cost.id); }}
+                  >
+                    <div className="mcost-head">
+                      <strong>
+                        <button type="button" className="mcost-open" aria-label={tf(t("Ouvrir la fiche du coût « {name} »"), { name: cost.description })} onClick={() => setDetailId(cost.id)}>{cost.description}</button>
+                      </strong>
+                      <span className={`mcost-badge mcost-${status}`}>{t(PAY_STATUS_LABEL[status] || status)}</span>
+                    </div>
+                    <div className="mcost-sub">
+                      {[costTypeLabel(cost.type), cost.workerName || cost.vendorName, costDate(cost)].filter(Boolean).join(" · ")}
+                      {cost.hasReceipt && <span className="mcost-pill">{t("Reçu joint")}</span>}
+                      {(() => { const st = checkStats(cost.notes); return st.total > 0 ? <span className="mcost-pill">{tf(t("{done}/{total} faits"), st)}</span> : null; })()}
+                    </div>
+                    <div className="mcost-amounts">
+                      {tf(t("Payé {paid} / Prévu {planned}"), { paid: moneyExact(cost.paidAmount, sym), planned: moneyExact(cost.plannedAmount, sym) })}
+                      {" — "}
+                      <b>{tf(t("Reste {rest}"), { rest: moneyExact(cost.remainingAmount, sym) })}</b>
+                    </div>
+                    {conversionLine(cost, sym, currencyOptions) && <div className="mcost-sub">{conversionLine(cost, sym, currencyOptions)}</div>}
+                    <div className="mcost-actions">
+                      {canPay && (
+                        <button type="button" className="btn btn-primary" onClick={() => startPayment(cost)}>
+                          <Plus size={14} /> {t("Ajouter un versement")}
+                        </button>
+                      )}
+                      {mode !== "view" && (
+                        <button type="button" className="btn" onClick={() => setPlanEdit({ costId: cost.id, value: cost.plannedAmount, error: "", busy: false })}>
+                          <Pencil size={14} /> {t("Modifier le prévu")}
+                        </button>
+                      )}
+                      {payments.length > 0 && (
+                        <button type="button" className="btn" onClick={() => setOpenPayments((cur) => ({ ...cur, [cost.id]: !cur[cost.id] }))}>
+                          {tf(t("Versements ({n})"), { n: payments.length })}
+                        </button>
+                      )}
+                    </div>
+                    {planEdit && planEdit.costId === cost.id && (
+                      <div className="mcost-payform">
+                        <DomusPropertyField label={tf(t("Montant prévu ({sym})"), { sym })} type="number" value={planEdit.value} onChange={(value) => setPlanEdit((cur) => ({ ...cur, value }))} helper={tf(t("Déjà payé : {paid}"), { paid: moneyExact(cost.paidAmount, sym) })} />
+                        {planEdit.error && <div className="api-error">{planEdit.error}</div>}
+                        <div className="mcost-pay-actions">
+                          <button type="button" className="btn" disabled={planEdit.busy} onClick={() => setPlanEdit(null)}>{t("Annuler")}</button>
+                          <button type="button" className="btn btn-primary" disabled={planEdit.busy} onClick={submitPlanEdit}>{planEdit.busy ? t("Enregistrement...") : t("Enregistrer le prévu")}</button>
+                        </div>
+                      </div>
+                    )}
+                    {openPayments[cost.id] && (
+                      <div className="mcost-payments">
+                        {payments.map((payment) => (
+                          <div className="mcost-payment" key={payment.id}>
+                            <span>{compactDate(payment.paidDate)} - {costMethodLabel(payment.paymentMethod)}</span>
+                            <b>{moneyExact(payment.amount, sym)}</b>
+                            <span className="mcost-payment-btns">
+                              {payment.hasReceipt && (
+                                <button type="button" className="btn" onClick={() => api.maintenanceCostPaymentReceiptUrl(payment.id).catch((err) => setPayError(err.message || String(err)))}>{t("Reçu")}</button>
+                              )}
+                              {mode !== "view" && (
+                                <button type="button" className="btn" aria-label={t("Supprimer le versement")} onClick={() => removePayment(payment, cost)}><Trash2 size={14} /></button>
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {payForm && payForm.costId === cost.id && (
+                      <div className="mcost-payform">
+                        <DomusPropertyField label={t("Date")} type="date" value={payForm.paymentDate} onChange={(paymentDate) => setPayForm((cur) => ({ ...cur, paymentDate }))} />
+                        <DomusPropertySelect label={t("Paiement")} value={payForm.paymentMethod} onChange={(paymentMethod) => setPayForm((cur) => ({ ...cur, paymentMethod }))} options={costMethodOptions()} />
+                        <DomusPropertyField label={tf(t("Montant du versement ({sym})"), { sym })} type="number" value={payForm.amount} onChange={(amount) => setPayForm((cur) => ({ ...cur, amount }))} helper={tf(t("Reste à payer : {rest}"), { rest: moneyExact(cost.remainingAmount, sym) })} />
+                        <label className="domus-property-field">
+                          <span>{t("Reçu (optionnel)")}</span>
+                          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => { const file = e.target.files?.[0] || null; setPayForm((cur) => ({ ...cur, file })); }} />
+                        </label>
+                        {payError && <div className="api-error">{payError}</div>}
+                        <div className="mcost-pay-actions">
+                          <button type="button" className="btn" disabled={payBusy} onClick={() => { setPayForm(null); setPayError(""); }}>{t("Annuler")}</button>
+                          <button type="button" className="btn btn-primary" disabled={payBusy || !(Number(payForm.amount) > 0)} onClick={submitPayment}>
+                            {payBusy ? t("Enregistrement...") : t("Enregistrer le versement")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {costs.length === 0 && <p className="muted">{t("Aucun cout enregistre.")}</p>}
             </div>
           )}
-          {totalsByCur.length === 0
-            ? <div className="ops-score"><span>{t("Total")}</span><b>{moneyExact(0, defaultCurrencySymbol)}</b></div>
-            : totalsByCur.map(([sym, amount]) => (
-                <div className="ops-score" key={sym}><span>{tf(t("Total {sym}"), {sym})}</span><b>{moneyExact(amount, sym)}</b></div>
+          {payError && !payForm && <div className="api-error">{payError}</div>}
+          {!costsApi.error && (<>
+          <div className="mcost-totals">
+            {totalsByCur.length === 0
+              ? <div className="ops-score"><span>{t("Total")}</span><b>{moneyExact(0, defaultCurrencySymbol)}</b></div>
+              : totalsByCur.map(([key, tot]) => {
+                  const sym = tot.sym;
+                  return (
+                  <div key={key}>
+                    <div className="ops-score"><span>{tf(t("Prévu {sym}"), {sym})}</span><b>{moneyExact(tot.planned / 100, sym)}</b></div>
+                    <div className="ops-score"><span>{tf(t("Payé {sym}"), {sym})}</span><b>{moneyExact(tot.paid / 100, sym)}</b></div>
+                    <div className="ops-score"><span>{tf(t("Reste {sym}"), {sym})}</span><b>{moneyExact(tot.remaining / 100, sym)}</b></div>
+                  </div>
+                  );
+                })}
+          </div>
+          {typeSubtotals.length > 0 && (
+            <div className="mcost-totals mcost-subtotals">
+              {typeSubtotals.map((row) => (
+                <div className="mcost-subtotal" key={row.type}>
+                  <span>{row.label}</span>
+                  <b>{row.entries.map(([, tot]) => `${moneyExact(tot.planned / 100, tot.sym)} (${tf(t("payé {paid}"), { paid: moneyExact(tot.paid / 100, tot.sym) })})`).join(" + ")}</b>
+                </div>
               ))}
+            </div>
+          )}
+          </>)}
         </FormSection>
+        {detailCost && (
+          <CostDetailModal
+            cost={detailCost}
+            sym={costSym(detailCost)}
+            mode={mode}
+            currencyOptions={currencyOptions}
+            onClose={() => setDetailId(null)}
+            onAddPayment={(cost) => { setDetailId(null); startPayment(cost); }}
+            onEditPlanned={(cost) => { setDetailId(null); setPlanEdit({ costId: cost.id, value: cost.plannedAmount, error: "", busy: false }); }}
+            onDelete={async (cost) => {
+              if (!(await confirm({ title: t("Supprimer le coût"), message: tf(t("Supprimer le coût « {name} » ? Ses écritures comptables seront annulées."), { name: cost.description }), confirmLabel: t("Supprimer"), danger: true }))) return;
+              await api.deleteMaintenanceCost(cost.id);
+              setDetailId(null);
+              await reloadAll();
+            }}
+            onNotesChange={async (cost, notes) => { await api.updateMaintenanceCost(cost.id, { notes }); await reloadAll(); }}
+          />
+        )}
         {mode !== "view" && (
           <FormSection icon={<Plus size={14} />} title={t("Nouveau cout")}>
             <div className="domus-property-form-grid">
-              <DomusPropertySelect label={t("Type")} value={form.type} onChange={(type) => set({ type })} options={[["service", t("Service")], ["labour", t("Main d'oeuvre")]]} />
+              <DomusPropertySelect label={t("Type")} value={form.type} onChange={(type) => set({ type })} options={COST_TYPES()} />
               <DomusPropertySelect label={t("Paiement")} value={form.paymentMethod} onChange={(paymentMethod) => set({ paymentMethod })} options={[["cash", t("Cash")], ["bank", t("Banque")], ["mobile_money", t("Mobile money")], ["cheque", t("Cheque")]]} />
               <DomusPropertySelect label={t("Fournisseur")} value={form.supplierId} onChange={(supplierId) => {
                 const opt = supplierOptions.find(([id]) => id === supplierId);
@@ -1086,20 +1449,174 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
               <DomusPropertyField label={t("Fournisseur (texte libre)")} value={form.vendorName} onChange={(vendorName) => set({ vendorName })} />
               <DomusPropertyField label={t("Intervenant")} value={form.workerName} onChange={(workerName) => set({ workerName })} list={workerNames} helper={t("Qui a realise ce travail")} />
               <DomusPropertyField label={t("Date paiement")} type="date" value={form.paymentDate} onChange={(paymentDate) => set({ paymentDate })} />
-              <MoneyField label={t("Montant")} value={form.amount} currencyId={form.currencyId} currencyOptions={currencyOptions} onAmountChange={(amount) => set({ amount })} onCurrencyChange={(currencyId) => set({ currencyId })} />
+              {isConv ? (
+                <>
+                  <MoneyField label={t("Montant d'origine")} value={form.originalAmount} currencyId={form.currencyId} currencyOptions={currencyOptions} onAmountChange={(originalAmount) => setConv({ originalAmount })} onCurrencyChange={(currencyId) => setConv({ currencyId, exchangeRateDate: form.exchangeRateDate || todayLocal() })} />
+                  <DomusPropertyField label={tf(t("Taux : 1 {ticket} = X {origin}"), { ticket: ticketSym, origin: originSym })} type="number" value={form.exchangeRate} onChange={(exchangeRate) => setConv({ exchangeRate })} helper={tf(t("Ex. 1 {ticket} = 2250 {origin}"), { ticket: ticketSym, origin: originSym })} />
+                  <DomusPropertyField label={t("Date du taux")} type="date" value={form.exchangeRateDate || todayLocal()} onChange={(exchangeRateDate) => set({ exchangeRateDate })} />
+                  <DomusPropertyField label={tf(t("Montant prévu ({sym})"), { sym: ticketSym })} type="number" value={form.plannedAmount} onChange={(plannedAmount) => set({ plannedAmount, plannedTouched: true })} helper={convCents !== null ? `${moneyExact(form.originalAmount, originSym)} ÷ ${fmtRate(form.exchangeRate)} = ${moneyExact(convCents / 100, ticketSym)}` : t("Calculé : origine / taux, modifiable")} />
+                </>
+              ) : (
+                <MoneyField label={t("Montant prévu")} value={form.plannedAmount} currencyId={form.currencyId} currencyOptions={currencyOptions} onAmountChange={(plannedAmount) => set({ plannedAmount })} onCurrencyChange={(currencyId) => setConv({ currencyId, exchangeRateDate: form.exchangeRateDate || todayLocal() })} />
+              )}
+              <DomusPropertyField label={tf(t("Payé maintenant ({sym})"), { sym: formSym })} type="number" value={paidValue} onChange={(amount) => set({ amount, paidTouched: true })} helper={t("0 = rien n'est encore payé : rien ne sort de la caisse")} />
             </div>
             <DomusPropertyField label={t("Description")} value={form.description} onChange={(description) => set({ description })} required />
-            <DomusPropertyField label={t("Notes")} value={form.notes} onChange={(notes) => set({ notes })} textarea />
+            {duplicate && (
+              <div className="mcost-warning" role="alert">
+                {tf(t("Attention : un coût similaire existe déjà (« {name} », {amount}). Vous pouvez quand même enregistrer."), { name: duplicate.description, amount: moneyExact(duplicate.plannedAmount, costSym(duplicate)) })}
+              </div>
+            )}
+            {overrun && (
+              <div className="mcost-warning" role="alert">
+                {tf(t("Ce coût fait dépasser le budget du ticket de {over} (estimé {est})."), { over: moneyExact(overrun.overCents / 100, ticketSym), est: moneyExact(overrun.estimatedCents / 100, ticketSym) })}
+              </div>
+            )}
+            <NotesEditor label={t("Notes")} value={form.notes} onChange={(notes) => set({ notes })} />
           </FormSection>
         )}
       </div>
-      {error && <div className="api-error" style={{ margin: "0 24px" }}>{error}</div>}
+      {error && <div className="api-error mcost-modal-error" role="alert">{error}</div>}
       {mode === "view" ? (
-        <div className="modal-actions"><button className="btn" onClick={onClose}>{t("Fermer")}</button></div>
+        <div className="modal-actions"><button type="button" className="btn" onClick={onClose}>{t("Fermer")}</button></div>
       ) : (
-        <ModalActions busy={busy} disabled={!form.description || !form.amount} onClose={onClose} onSave={() => onSave(ticket, form)} />
+        <ModalActions busy={busy} disabled={!form.description || !form.plannedAmount} onClose={onClose} onSave={() => onSave(ticket, form)} />
       )}
     </Modal>
+  );
+}
+
+const COST_TYPES = () => [["materiel", t("Matériel")], ["labour", t("Main d'oeuvre")], ["service", t("Service")], ["transport", t("Transport")]];
+const costTypeLabel = (type) => COST_TYPES().find(([key]) => key === type)?.[1] || type || "";
+const costDate = (cost) => {
+  const raw = cost.paymentDate || cost.costDate || cost.createdAt;
+  return raw ? compactDate(raw) : "";
+};
+const fmtRate = (value) => Number(value).toLocaleString("fr-FR", { maximumFractionDigits: 10 });
+
+// "8 000 FC · taux 2 250 → 3,56 $" quand le cout a ete saisi dans une autre devise.
+function conversionLine(cost, sym, currencyOptions) {
+  if (!(Number(cost.originalAmount) > 0) || !(Number(cost.exchangeRate) > 0)) return "";
+  const opt = (currencyOptions || []).find((o) => String(o.value) === String(cost.originalCurrencyId));
+  const originSym = cleanCurrencySymbol({ currencySymbol: cost.originalCurrencySymbol }) || opt?.symbol || opt?.label || "";
+  return `${moneyExact(cost.originalAmount, originSym)} · ${t("taux")} ${fmtRate(cost.exchangeRate)} → ${moneyExact(cost.plannedAmount, sym)}`;
+}
+
+// Edition des notes : Texte / Liste (lignes "- ") / A cocher (lignes "- [ ] ").
+function NotesEditor({ label, value, onChange }) {
+  const [mode, setMode] = useState(() => detectNotesMode(value));
+  const items = parseNotes(value);
+  const kind = mode === "check" ? "check" : "bullet";
+  const setItems = (list) => onChange(serializeNotes(list));
+  const switchMode = (next) => { setMode(next); onChange(convertNotes(value, next)); };
+  return (
+    <div className="domus-property-field mnotes">
+      <span>{label}</span>
+      <div className="mnotes-modes" role="group" aria-label={label}>
+        {[["text", t("Texte")], ["list", t("Liste")], ["check", t("À cocher")]].map(([key, text]) => (
+          <button type="button" key={key} className={`btn${mode === key ? " btn-primary" : ""}`} aria-pressed={mode === key} onClick={() => switchMode(key)}>{text}</button>
+        ))}
+      </div>
+      {mode === "text" ? (
+        <textarea aria-label={label} value={value || ""} rows={3} onChange={(e) => onChange(e.target.value)} />
+      ) : (
+        <div className="mnotes-lines">
+          {items.map((item, index) => (
+            <div className="mnotes-line" key={index}>
+              {kind === "check" && (
+                <input type="checkbox" aria-label={tf(t("Fait : ligne {n}"), { n: index + 1 })} checked={Boolean(item.checked)} onChange={(e) => setItems(items.map((it, i) => (i === index ? { ...it, checked: e.target.checked } : it)))} />
+              )}
+              <input type="text" aria-label={tf(t("Ligne {n}"), { n: index + 1 })} value={item.text} onChange={(e) => setItems(items.map((it, i) => (i === index ? { ...it, text: e.target.value } : it)))} />
+              <button type="button" className="btn" aria-label={t("Retirer la ligne")} onClick={() => setItems(items.filter((_, i) => i !== index))}><Trash2 size={14} /></button>
+            </div>
+          ))}
+          <button type="button" className="btn" onClick={() => setItems([...items, kind === "check" ? { kind, checked: false, text: "" } : { kind, text: "" }])}><Plus size={14} /> {t("Ajouter une ligne")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Fiche detail d'un cout (plein ecran sur mobile). Les cases a cocher s'enregistrent immediatement.
+function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayment, onEditPlanned, onDelete, onNotesChange }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const payments = Array.isArray(cost.payments) ? cost.payments : [];
+  const status = cost.paymentStatus || "paid";
+  const readOnly = mode === "view";
+  const notes = parseNotes(cost.notes);
+  const stats = checkStats(cost.notes);
+  const methodLabel = cost.paymentMethod ? costMethodLabel(cost.paymentMethod) : "";
+  const conversion = conversionLine(cost, sym, currencyOptions);
+  const run = async (fn) => {
+    setBusy(true);
+    setError("");
+    try { await fn(); } catch (err) { setError(err.message || String(err)); } finally { setBusy(false); }
+  };
+  const rows = [
+    [t("Type"), costTypeLabel(cost.type)],
+    [t("Date"), costDate(cost)],
+    [t("Fournisseur"), cost.vendorName],
+    [t("Intervenant"), cost.workerName],
+    [t("Paiement"), methodLabel],
+  ].filter(([, v]) => v);
+  return createPortal(
+    <Modal title={cost.description} subtitle={costTypeLabel(cost.type)} icon={<CircleDollarSign size={20} />} className="mcost-detail-modal" onClose={onClose}>
+      <div className="domus-property-form mcost-detail">
+        <div className="mcost-head">
+          <span className={`mcost-badge mcost-${status}`}>{t(PAY_STATUS_LABEL[status] || status)}</span>
+          {cost.hasReceipt && (
+            <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostReceiptUrl(cost.id))}>{t("Voir le reçu")}</button>
+          )}
+        </div>
+        <div className="mcost-detail-grid">
+          {rows.map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
+          <div><span>{t("Prévu")}</span><b>{moneyExact(cost.plannedAmount, sym)}</b></div>
+          <div><span>{t("Payé")}</span><b>{moneyExact(cost.paidAmount, sym)}</b></div>
+          <div><span>{t("Reste")}</span><b>{moneyExact(cost.remainingAmount, sym)}</b></div>
+        </div>
+        {conversion && <div className="mcost-sub">{conversion}{cost.exchangeRateDate ? ` (${compactDate(cost.exchangeRateDate)})` : ""}</div>}
+        <h4 className="mcost-detail-title">{tf(t("Versements ({n})"), { n: payments.length })}</h4>
+        {payments.length === 0 && <p className="muted">{t("Aucun versement.")}</p>}
+        <div className="mcost-payments">
+          {payments.map((payment) => (
+            <div className="mcost-payment" key={payment.id}>
+              <span>{compactDate(payment.paidDate)} - {costMethodLabel(payment.paymentMethod)}</span>
+              <b>{moneyExact(payment.amount, sym)}</b>
+              {payment.hasReceipt && (
+                <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostPaymentReceiptUrl(payment.id))}>{t("Reçu")}</button>
+              )}
+            </div>
+          ))}
+        </div>
+        {notes.length > 0 && (
+          <>
+            <h4 className="mcost-detail-title">{t("Notes")}{stats.total > 0 ? ` — ${tf(t("{done}/{total} faits"), stats)}` : ""}</h4>
+            <div className="mnotes-view">
+              {notes.map((item, index) => {
+                if (item.kind === "check") {
+                  return (
+                    <label className="mnotes-check" key={index}>
+                      <input type="checkbox" checked={item.checked} disabled={readOnly || busy} onChange={() => run(() => onNotesChange(cost, toggleNoteLine(cost.notes, index)))} />
+                      <span className={item.checked ? "mnotes-done" : ""}>{item.text}</span>
+                    </label>
+                  );
+                }
+                return <div key={index} className="mnotes-text">{item.kind === "bullet" ? `• ${item.text}` : item.text}</div>;
+              })}
+            </div>
+          </>
+        )}
+        {error && <div className="api-error" role="alert">{error}</div>}
+      </div>
+      <div className="modal-actions mcost-detail-actions">
+        {!readOnly && toCents(cost.remainingAmount) > 0 && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAddPayment(cost)}><Plus size={14} /> {t("Ajouter un versement")}</button>}
+        {!readOnly && <button type="button" className="btn" disabled={busy} onClick={() => onEditPlanned(cost)}><Pencil size={14} /> {t("Modifier le prévu")}</button>}
+        {!readOnly && <button type="button" className="btn" disabled={busy} onClick={() => run(() => onDelete(cost))}><Trash2 size={14} /> {t("Supprimer")}</button>}
+        <button type="button" className="btn" onClick={onClose}>{t("Fermer")}</button>
+      </div>
+    </Modal>,
+    document.body,
   );
 }
 

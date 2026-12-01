@@ -37,7 +37,9 @@ import { ProductCategoriesModule } from "./product-categories/product-categories
 import { ProductSubCategoriesModule } from "./product-sub-categories/product-sub-categories.module";
 import { ProductVatsModule } from "./product-vats/product-vats.module";
 import { ProductsModule } from "./products/products.module";
+import { OwnerRemittanceModule } from "./owner-remittance/owner-remittance.module";
 import { PropertyManagementModule } from "./property-management/property-management.module";
+import { RealEstateFundsModule } from "./real-estate-funds/funds.module";
 import { PurchaseInvoicesModule } from "./purchase-invoices/purchase-invoices.module";
 import { RealtimeModule } from "./realtime/realtime.module";
 import { RolePermissionsModule } from "./role-permissions/role-permissions.module";
@@ -98,7 +100,9 @@ import { UsersModule } from "./users/users.module";
     ProductSubCategoriesModule,
     ProductVatsModule,
     ProductsModule,
+    OwnerRemittanceModule,
     PropertyManagementModule,
+    RealEstateFundsModule,
     PurchaseInvoicesModule,
     RealtimeModule,
     RolePermissionsModule,

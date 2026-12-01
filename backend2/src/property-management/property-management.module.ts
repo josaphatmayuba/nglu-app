@@ -4,6 +4,7 @@ import { AuditModule } from "../audit/audit.module";
 import { CompatModule } from "../compat/compat.module";
 import { DatabaseModule } from "../database/database.module";
 import { LedgerModule } from "../ledger/ledger.module";
+import { RealEstateFundsModule } from "../real-estate-funds/funds.module";
 import { ProjectsModule } from "../projects/projects.module";
 import { WorkflowModule } from "../workflow/workflow.module";
 import { SystemEmailModule } from "../system-email/system-email.module";
@@ -28,6 +29,8 @@ import { OwnerPortalService } from "./owner-portal.service";
 import { GeocodingService } from "./geocoding.service";
 import { LeaseScheduledTerminationService } from "./lease-scheduled-termination.service";
 import { RentReminderService } from "./rent-reminder.service";
+import { SyndicChargesController } from "./syndic-charges.controller";
+import { SyndicChargesService } from "./syndic-charges.service";
 import { TenantOnboardingPublicController } from "./tenant-onboarding-public.controller";
 import { TenantPortalPublicController } from "./tenant-portal-public.controller";
 import { TenantPortalService } from "./tenant-portal.service";
@@ -37,7 +40,7 @@ import { TenantPrescreeningService } from "./prescreening/tenant-prescreening.se
 import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.service";
 
 @Module({
-  imports: [AuditModule, DatabaseModule, SystemEmailModule, CompatModule, LedgerModule, WorkflowModule, ProjectsModule],
+  imports: [AuditModule, DatabaseModule, SystemEmailModule, CompatModule, LedgerModule, WorkflowModule, ProjectsModule, RealEstateFundsModule],
   controllers: [
     ContractsPublicController,
     TenantOnboardingPublicController,
@@ -50,6 +53,7 @@ import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.servic
     TenantPrescreeningController,
     ContractTemplatesController,
     AnnouncementsController,
+    SyndicChargesController,
   ],
   providers: [
     PropertyManagementService,
@@ -60,6 +64,7 @@ import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.servic
     ContractTemplatesService,
     RentReminderService,
     LeaseScheduledTerminationService,
+    SyndicChargesService,
     TenantPortalService,
     OwnerPortalService,
     DelegatePortalService,

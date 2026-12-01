@@ -2206,6 +2206,55 @@
       "when": 1783670400000,
       "tag": "0339_batipro_share_links_sms_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 315,
+      "version": "5",
+      "when": 1783756800000,
+      "tag": "0341_domus_owner_remittance_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 316,
+      "version": "5",
+      "when": 1783843200000,
+      "tag": "0342_domus_maintenance_cost_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 317,
+      "version": "5",
+      "when": 1783929600000,
+      "tag": "0343_domus_maintenance_cost_fx",
+      "breakpoints": true
+    },
+    {
+      "idx": 318,
+      "version": "5",
+      "when": 1783972800000,
+      "tag": "0345_domus_owner_opening_balances",
+      "breakpoints": true
+    },
+    {
+      "idx": 319,
+      "version": "5",
+      "when": 1784016000000,
+      "tag": "0344_domus_syndic_fund",
+      "breakpoints": true
+    },
+    {
+      "idx": 320,
+      "version": "5",
+      "when": 1784188800000,
+      "tag": "0346_domus_syndic_charges",
+      "breakpoints": true
+    },
+    {
+      "idx": 321,
+      "version": "5",
+      "when": 1784275200000,
+      "tag": "0347_hr_payroll_fund",
+      "breakpoints": true
     }
   ]
 }

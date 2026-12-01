@@ -1,0 +1,691 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { DRIZZLE } from "../database/database.constants";
+import {
+  accounts,
+  currencies,
+  realEstateFundMovements,
+  realEstateFundProperties,
+  realEstateProperties,
+  realEstatePropertyFunds,
+  roles,
+  subAccounts,
+} from "../database/schema";
+import type { Database } from "../database/types";
+import { LedgerService } from "../ledger/ledger.service";
+import type {
+  CreateFundDto,
+  CreateFundMovementDto,
+  FundMovementsQueryDto,
+  UpdateFundDto,
+} from "./dto/fund.dto";
+import { fromCents, toCents } from "./fund-money";
+
+export type FundDb = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+export const FUND_SOURCE_MODULE = "real_estate_fund";
+const MANUAL_SOURCE_TYPES = ["opening", "owner_deposit", "adjustment"];
+const ZERO = BigInt(0);
+
+export interface RecordMovementInput {
+  fundId: number;
+  orgId: number;
+  direction: "credit" | "debit";
+  amount: number | string;
+  currencyId: number;
+  movementDate: string;
+  sourceType: string;
+  sourceId?: number | null;
+  propertyId?: number | null;
+  paymentMethod?: string | null;
+  note?: string | null;
+  userId?: number | null;
+}
+
+@Injectable()
+export class FundsService {
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly ledger: LedgerService,
+  ) {}
+
+  // ---------------------------------------------------------------- helpers
+
+  private async lockFund(tx: FundDb, fundId: number, orgId: number) {
+    const rows = await tx
+      .select()
+      .from(realEstatePropertyFunds)
+      .where(and(eq(realEstatePropertyFunds.id, fundId), eq(realEstatePropertyFunds.organizationId, orgId)))
+      .limit(1)
+      .for("update");
+    if (!rows.length) throw new NotFoundException("Fonds introuvable.");
+    return rows[0];
+  }
+
+  private async getFund(fundId: number, orgId: number) {
+    const rows = await this.db
+      .select()
+      .from(realEstatePropertyFunds)
+      .where(and(eq(realEstatePropertyFunds.id, fundId), eq(realEstatePropertyFunds.organizationId, orgId)))
+      .limit(1);
+    if (!rows.length) throw new NotFoundException("Fonds introuvable.");
+    return rows[0];
+  }
+
+  private async assertPropertiesInOrg(tx: FundDb, propertyIds: number[], orgId: number) {
+    const ids = [...new Set(propertyIds)];
+    if (!ids.length) return ids;
+    const rows = await tx
+      .select({ id: realEstateProperties.id })
+      .from(realEstateProperties)
+      .where(and(inArray(realEstateProperties.id, ids), eq(realEstateProperties.organizationId, orgId)));
+    if (rows.length !== ids.length) throw new NotFoundException("Bien introuvable.");
+    return ids;
+  }
+
+  /** Soldes exacts (centimes) par devise puis par bien (propertyId null = commun). */
+  private async balanceRows(tx: FundDb, fundId: number, orgId: number, currencyId?: number) {
+    const rows = await tx
+      .select({
+        currencyId: realEstateFundMovements.currencyId,
+        propertyId: realEstateFundMovements.propertyId,
+        balance: sql<string>`SUM(CASE WHEN ${realEstateFundMovements.direction} = 'credit' THEN ${realEstateFundMovements.amount} ELSE -${realEstateFundMovements.amount} END)`,
+      })
+      .from(realEstateFundMovements)
+      .where(
+        and(
+          eq(realEstateFundMovements.fundId, fundId),
+          eq(realEstateFundMovements.organizationId, orgId),
+          eq(realEstateFundMovements.status, "true"),
+          ...(currencyId ? [eq(realEstateFundMovements.currencyId, currencyId)] : []),
+        ),
+      )
+      .groupBy(realEstateFundMovements.currencyId, realEstateFundMovements.propertyId);
+    return rows.map((r) => ({
+      currencyId: Number(r.currencyId),
+      propertyId: r.propertyId == null ? null : Number(r.propertyId),
+      cents: toCents(r.balance),
+    }));
+  }
+
+  private async currencyBalanceCents(tx: FundDb, fundId: number, orgId: number, currencyId: number): Promise<bigint> {
+    const rows = await this.balanceRows(tx, fundId, orgId, currencyId);
+    return rows.reduce((acc, r) => acc + r.cents, ZERO);
+  }
+
+  /** Administrateur de l organisation : role "admin" de l org, ou role systeme (meme bypass que PermissionsGuard). */
+  private async assertOrgAdmin(roleId: number, orgId: number) {
+    if (roleId) {
+      const [row] = await this.db
+        .select({ name: roles.name, isSystem: roles.isSystem, organizationId: roles.organizationId })
+        .from(roles)
+        .where(eq(roles.id, roleId))
+        .limit(1);
+      if (row && (row.isSystem === 1 || (row.organizationId === orgId && (row.name ?? "").toLowerCase() === "admin"))) {
+        return;
+      }
+    }
+    throw new ForbiddenException("Seul un administrateur de l'organisation peut annuler un mouvement de fonds.");
+  }
+
+  // ------------------------------------------------------- sous-comptes (runtime)
+
+  private async findOrCreateSubAccount(tx: FundDb, orgId: number, name: string, rootName: "Asset" | "Liability") {
+    const found = await tx
+      .select({ id: subAccounts.id })
+      .from(subAccounts)
+      .where(and(eq(subAccounts.name, name), eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true")))
+      .orderBy(asc(subAccounts.id))
+      .limit(1);
+    if (found.length) return found[0].id;
+    const roots = await tx
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(and(eq(accounts.name, rootName), eq(accounts.organizationId, orgId)))
+      .orderBy(asc(accounts.id))
+      .limit(1);
+    if (!roots.length) {
+      throw new BadRequestException(`Compte racine ${rootName} introuvable pour l'organisation ${orgId}.`);
+    }
+    const [res] = await tx.insert(subAccounts).values({
+      organizationId: orgId,
+      name,
+      accountId: roots[0].id,
+      status: "true",
+      createdAt: sql`CURRENT_TIMESTAMP`,
+      updatedAt: sql`CURRENT_TIMESTAMP`,
+    } as any);
+    return Number((res as any).insertId);
+  }
+
+  /** Cree (sans doublon) le sous-compte Asset du fonds et sa contrepartie passif ; ids stockes sur le fonds. */
+  async ensureFundAccounts(
+    tx: FundDb,
+    fund: { id: number; organizationId: number; name: string; treasurySubAccountId: number | null; counterpartSubAccountId: number | null },
+  ): Promise<{ treasuryId: number; counterpartId: number }> {
+    let treasuryId = fund.treasurySubAccountId;
+    let counterpartId = fund.counterpartSubAccountId;
+    if (treasuryId && counterpartId) return { treasuryId, counterpartId };
+    if (!treasuryId) {
+      treasuryId = await this.findOrCreateSubAccount(tx, fund.organizationId, `Compte syndic - ${fund.name}`, "Asset");
+    }
+    if (!counterpartId) {
+      counterpartId = await this.findOrCreateSubAccount(tx, fund.organizationId, `Fonds syndic - ${fund.name}`, "Liability");
+    }
+    await tx
+      .update(realEstatePropertyFunds)
+      .set({ treasurySubAccountId: treasuryId, counterpartSubAccountId: counterpartId })
+      .where(and(eq(realEstatePropertyFunds.id, fund.id), eq(realEstatePropertyFunds.organizationId, fund.organizationId)));
+    return { treasuryId, counterpartId };
+  }
+
+  // ------------------------------------------------------------------ fonds
+
+  async list(orgId: number) {
+    const funds = await this.db
+      .select()
+      .from(realEstatePropertyFunds)
+      .where(eq(realEstatePropertyFunds.organizationId, orgId))
+      .orderBy(asc(realEstatePropertyFunds.name));
+    if (!funds.length) return [];
+    const links = await this.db
+      .select({ fundId: realEstateFundProperties.fundId, propertyId: realEstateFundProperties.propertyId })
+      .from(realEstateFundProperties)
+      .where(and(eq(realEstateFundProperties.organizationId, orgId), eq(realEstateFundProperties.isActive, 1)));
+    return funds.map((f) => ({
+      ...f,
+      propertyIds:
+        f.scope === "shared"
+          ? links.filter((l) => Number(l.fundId) === f.id).map((l) => Number(l.propertyId))
+          : f.propertyId
+            ? [f.propertyId]
+            : [],
+    }));
+  }
+
+  async create(dto: CreateFundDto, orgId: number) {
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException("Nom obligatoire.");
+    if (dto.scope === "property") {
+      if (!dto.propertyId) throw new BadRequestException("propertyId est obligatoire pour un fonds de bien.");
+    } else if (!dto.propertyIds?.length) {
+      throw new BadRequestException("propertyIds est obligatoire pour un fonds partage.");
+    }
+    const id = await this.db.transaction(async (tx) => {
+      const dup = await tx
+        .select({ id: realEstatePropertyFunds.id })
+        .from(realEstatePropertyFunds)
+        .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.name, name)))
+        .limit(1);
+      if (dup.length) throw new ConflictException("Un fonds porte deja ce nom.");
+      const propertyIds = await this.assertPropertiesInOrg(
+        tx,
+        dto.scope === "property" ? [dto.propertyId as number] : (dto.propertyIds as number[]),
+        orgId,
+      );
+      const [res] = await tx.insert(realEstatePropertyFunds).values({
+        organizationId: orgId,
+        propertyId: dto.scope === "property" ? (dto.propertyId as number) : null,
+        name,
+        type: "syndic",
+        scope: dto.scope,
+        allowNegative: dto.allowNegative ? 1 : 0,
+        isActive: 1,
+      } as any);
+      const fundId = Number((res as any).insertId);
+      if (dto.scope === "shared") {
+        await tx
+          .insert(realEstateFundProperties)
+          .values(propertyIds.map((propertyId) => ({ organizationId: orgId, fundId, propertyId, isActive: 1 })));
+      }
+      await this.ensureFundAccounts(tx, {
+        id: fundId,
+        organizationId: orgId,
+        name,
+        treasurySubAccountId: null,
+        counterpartSubAccountId: null,
+      });
+      return fundId;
+    });
+    return this.getFund(id, orgId);
+  }
+
+  async update(fundId: number, dto: UpdateFundDto, orgId: number) {
+    await this.db.transaction(async (tx) => {
+      const fund = await this.lockFund(tx, fundId, orgId);
+      const set: Record<string, unknown> = {};
+      if (dto.name !== undefined) {
+        const name = dto.name.trim();
+        if (!name) throw new BadRequestException("Nom obligatoire.");
+        if (name !== fund.name) {
+          const dup = await tx
+            .select({ id: realEstatePropertyFunds.id })
+            .from(realEstatePropertyFunds)
+            .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.name, name)))
+            .limit(1);
+          if (dup.length) throw new ConflictException("Un fonds porte deja ce nom.");
+        }
+        set.name = name;
+      }
+      if (dto.isActive !== undefined) {
+        if (!dto.isActive && fund.isActive === 1) {
+          const rows = await this.balanceRows(tx, fundId, orgId);
+          const perCurrency = new Map<number, bigint>();
+          for (const r of rows) perCurrency.set(r.currencyId, (perCurrency.get(r.currencyId) ?? ZERO) + r.cents);
+          for (const [cur, cents] of perCurrency) {
+            if (cents !== ZERO) {
+              throw new BadRequestException(
+                `Desactivation refusee : solde non nul (${fromCents(cents)}, devise ${cur}). Videz le fonds d'abord.`,
+              );
+            }
+          }
+        }
+        set.isActive = dto.isActive ? 1 : 0;
+      }
+      if (Object.keys(set).length) {
+        await tx
+          .update(realEstatePropertyFunds)
+          .set(set as any)
+          .where(and(eq(realEstatePropertyFunds.id, fundId), eq(realEstatePropertyFunds.organizationId, orgId)));
+      }
+    });
+    return this.getFund(fundId, orgId);
+  }
+
+  async setProperties(fundId: number, propertyIds: number[], orgId: number) {
+    await this.db.transaction(async (tx) => {
+      const fund = await this.lockFund(tx, fundId, orgId);
+      if (fund.scope !== "shared") throw new BadRequestException("Seul un fonds partage a une liste de biens.");
+      const wanted = await this.assertPropertiesInOrg(tx, propertyIds, orgId);
+      if (!wanted.length) throw new BadRequestException("Au moins un bien est requis.");
+      const existing = await tx
+        .select({
+          id: realEstateFundProperties.id,
+          propertyId: realEstateFundProperties.propertyId,
+          isActive: realEstateFundProperties.isActive,
+        })
+        .from(realEstateFundProperties)
+        .where(and(eq(realEstateFundProperties.fundId, fundId), eq(realEstateFundProperties.organizationId, orgId)));
+      const byProp = new Map(existing.map((e) => [Number(e.propertyId), e]));
+      for (const pid of wanted) {
+        const row = byProp.get(pid);
+        if (!row) {
+          await tx.insert(realEstateFundProperties).values({ organizationId: orgId, fundId, propertyId: pid, isActive: 1 });
+        } else if (row.isActive !== 1) {
+          await tx.update(realEstateFundProperties).set({ isActive: 1 }).where(eq(realEstateFundProperties.id, row.id));
+        }
+      }
+      for (const e of existing) {
+        if (e.isActive === 1 && !wanted.includes(Number(e.propertyId))) {
+          await tx.update(realEstateFundProperties).set({ isActive: 0 }).where(eq(realEstateFundProperties.id, e.id));
+        }
+      }
+    });
+    return { fundId, propertyIds: [...new Set(propertyIds)] };
+  }
+
+  // ------------------------------------------------------------------ solde
+
+  async balance(fundId: number, orgId: number) {
+    await this.getFund(fundId, orgId);
+    const rows = await this.balanceRows(this.db, fundId, orgId);
+    const curIds = [...new Set(rows.map((r) => r.currencyId))];
+    const props = [...new Set(rows.map((r) => r.propertyId).filter((p): p is number => p != null))];
+    const curRows = curIds.length
+      ? await this.db
+          .select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol })
+          .from(currencies)
+          .where(inArray(currencies.id, curIds))
+      : [];
+    const propRows = props.length
+      ? await this.db
+          .select({ id: realEstateProperties.id, name: realEstateProperties.name })
+          .from(realEstateProperties)
+          .where(and(inArray(realEstateProperties.id, props), eq(realEstateProperties.organizationId, orgId)))
+      : [];
+    return {
+      fundId,
+      currencies: curIds.map((currencyId) => {
+        const c = curRows.find((x) => Number(x.id) === currencyId);
+        const mine = rows.filter((r) => r.currencyId === currencyId);
+        return {
+          currencyId,
+          currencyCode: c?.code ?? null,
+          currencySymbol: c?.symbol ?? null,
+          balance: fromCents(mine.reduce((a, r) => a + r.cents, ZERO)),
+          byProperty: mine.map((r) => ({
+            propertyId: r.propertyId,
+            propertyName: r.propertyId == null ? "Commun" : (propRows.find((p) => Number(p.id) === r.propertyId)?.name ?? null),
+            balance: fromCents(r.cents),
+          })),
+        };
+      }),
+    };
+  }
+
+  async movements(fundId: number, q: FundMovementsQueryDto, orgId: number) {
+    await this.getFund(fundId, orgId);
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 50;
+    const where = and(
+      eq(realEstateFundMovements.fundId, fundId),
+      eq(realEstateFundMovements.organizationId, orgId),
+      ...(q.from ? [gte(realEstateFundMovements.movementDate, q.from.slice(0, 10))] : []),
+      ...(q.to ? [lte(realEstateFundMovements.movementDate, q.to.slice(0, 10))] : []),
+      ...(q.propertyId ? [eq(realEstateFundMovements.propertyId, q.propertyId)] : []),
+      ...(q.sourceType ? [eq(realEstateFundMovements.sourceType, q.sourceType)] : []),
+    );
+    const data = await this.db
+      .select()
+      .from(realEstateFundMovements)
+      .where(where)
+      .orderBy(desc(realEstateFundMovements.movementDate), desc(realEstateFundMovements.id))
+      .limit(limit)
+      .offset((page - 1) * limit);
+    const [tot] = await this.db.select({ total: sql<number>`COUNT(*)` }).from(realEstateFundMovements).where(where);
+    return { data, total: Number(tot?.total ?? 0), page, limit };
+  }
+
+  // -------------------------------------------------------------- mouvements
+
+  /**
+   * Point d entree unique des mouvements (manuels ET futures sources : frais de bail, charges,
+   * maintenance, paie). A appeler DANS une transaction (tx). Verrouille la ligne du fonds
+   * (FOR UPDATE) pour serialiser le controle de solde. Idempotent sur (org, sourceType, sourceId).
+   * NB : LedgerService.post ouvre sa propre transaction (connexion distincte) ; une erreur de
+   * l ecriture fait echouer et annuler le mouvement, la cle d idempotence protege les rejeux.
+   */
+  async recordMovement(tx: FundDb, input: RecordMovementInput) {
+    const { orgId } = input;
+    if (input.direction !== "credit" && input.direction !== "debit") {
+      throw new BadRequestException("Sens invalide (credit | debit).");
+    }
+    let cents: bigint;
+    try {
+      cents = toCents(input.amount);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (cents <= ZERO) throw new BadRequestException("Le montant doit etre strictement positif.");
+    if (!input.currencyId) throw new BadRequestException("La devise est obligatoire.");
+
+    const fund = await this.lockFund(tx, input.fundId, orgId);
+    if (fund.isActive !== 1) throw new BadRequestException("Ce fonds est desactive.");
+
+    if (input.sourceId != null) {
+      const existing = await tx
+        .select()
+        .from(realEstateFundMovements)
+        .where(
+          and(
+            eq(realEstateFundMovements.organizationId, orgId),
+            eq(realEstateFundMovements.sourceType, input.sourceType),
+            eq(realEstateFundMovements.sourceId, input.sourceId),
+            eq(realEstateFundMovements.status, "true"),
+          ),
+        )
+        .limit(1);
+      if (existing.length) return { movement: existing[0], idempotent: true };
+    }
+
+    const [cur] = await tx
+      .select({ id: currencies.id })
+      .from(currencies)
+      .where(and(eq(currencies.id, input.currencyId), eq(currencies.status, "true")))
+      .limit(1);
+    if (!cur) throw new BadRequestException("Devise inconnue ou inactive.");
+
+    if (input.propertyId != null) {
+      await this.assertPropertiesInOrg(tx, [input.propertyId], orgId);
+      if (fund.scope === "shared") {
+        const link = await tx
+          .select({ id: realEstateFundProperties.id })
+          .from(realEstateFundProperties)
+          .where(
+            and(
+              eq(realEstateFundProperties.fundId, fund.id),
+              eq(realEstateFundProperties.propertyId, input.propertyId),
+              eq(realEstateFundProperties.organizationId, orgId),
+              eq(realEstateFundProperties.isActive, 1),
+            ),
+          )
+          .limit(1);
+        if (!link.length) throw new BadRequestException("Ce bien n'est pas couvert par ce fonds.");
+      } else if (Number(fund.propertyId) !== input.propertyId) {
+        throw new BadRequestException("Ce bien n'est pas celui de ce fonds.");
+      }
+    }
+
+    if (input.direction === "debit" && fund.allowNegative !== 1) {
+      const available = await this.currencyBalanceCents(tx, fund.id, orgId, input.currencyId);
+      if (available - cents < ZERO) {
+        throw new BadRequestException(
+          `Solde insuffisant dans le fonds : disponible ${fromCents(available)}, demande ${fromCents(cents)} (devise ${input.currencyId}).`,
+        );
+      }
+    }
+
+    const { treasuryId, counterpartId } = await this.ensureFundAccounts(tx, fund);
+    const amountStr = fromCents(cents);
+
+    const [ins] = await tx.insert(realEstateFundMovements).values({
+      organizationId: orgId,
+      fundId: fund.id,
+      propertyId: input.propertyId ?? null,
+      movementDate: input.movementDate.slice(0, 10),
+      direction: input.direction,
+      amount: amountStr,
+      currencyId: input.currencyId,
+      paymentMethod: input.paymentMethod ?? null,
+      sourceType: input.sourceType,
+      sourceId: input.sourceId ?? null,
+      note: input.note ?? null,
+      status: "true",
+      createdBy: input.userId ?? null,
+    } as any);
+    const movementId = Number((ins as any).insertId);
+
+    const isCredit = input.direction === "credit";
+    const entry = await this.ledger.post(
+      {
+        date: input.movementDate.slice(0, 10),
+        reference: `FUND-${fund.id}-${movementId}`,
+        particulars: `Fonds ${fund.name} - ${input.sourceType} (${input.direction})${input.note ? ` : ${input.note}` : ""}`.slice(0, 250),
+        sourceModule: FUND_SOURCE_MODULE,
+        relatedId: String(fund.id),
+        currencyId: input.currencyId,
+        idempotencyKey: `fund-movement:${movementId}`,
+        lines: [
+          {
+            accountId: isCredit ? treasuryId : counterpartId,
+            side: "DEBIT",
+            amount: Number(amountStr),
+            description: isCredit ? "Compte syndic" : "Fonds syndic",
+          },
+          {
+            accountId: isCredit ? counterpartId : treasuryId,
+            side: "CREDIT",
+            amount: Number(amountStr),
+            description: isCredit ? "Fonds syndic" : "Compte syndic",
+          },
+        ],
+      },
+      orgId,
+      input.userId ?? undefined,
+    );
+    const journalEntryId = entry?.id ? Number(entry.id) : null;
+    if (journalEntryId) {
+      await tx.update(realEstateFundMovements).set({ journalEntryId }).where(eq(realEstateFundMovements.id, movementId));
+    }
+    return {
+      movement: {
+        id: movementId,
+        organizationId: orgId,
+        fundId: fund.id,
+        propertyId: input.propertyId ?? null,
+        movementDate: input.movementDate.slice(0, 10),
+        direction: input.direction,
+        amount: amountStr,
+        currencyId: input.currencyId,
+        sourceType: input.sourceType,
+        sourceId: input.sourceId ?? null,
+        journalEntryId,
+        status: "true",
+      },
+      idempotent: false,
+    };
+  }
+
+  /** Sous-compte de contrepartie (passif Fonds syndic) d un fonds : credite par une charge payee par le fonds. */
+  async counterpartAccountId(tx: FundDb, fundId: number, orgId: number): Promise<number> {
+    const fund = await this.lockFund(tx, fundId, orgId);
+    const { counterpartId } = await this.ensureFundAccounts(tx, fund);
+    return counterpartId;
+  }
+
+  /** Verifie qu un fonds actif existe dans l organisation (pre-controle avant d enregistrer une charge). */
+  async assertFundUsable(fundId: number, orgId: number) {
+    const fund = await this.getFund(fundId, orgId);
+    if (fund.isActive !== 1) throw new BadRequestException("Ce fonds est desactive.");
+    return fund;
+  }
+
+  /**
+   * Annule le mouvement ACTIF d une source (flux interne : annulation d une charge, d un versement).
+   * Pas de controle admin (l appelant a deja ses propres droits) ; contre-passe l ecriture du mouvement.
+   * Sans mouvement actif : no-op (retourne null). Un debit annule rend le solde, jamais de blocage.
+   */
+  async voidBySource(sourceType: string, sourceId: number, reason: string, orgId: number, userId?: number | null) {
+    const rows = await this.db
+      .select()
+      .from(realEstateFundMovements)
+      .where(
+        and(
+          eq(realEstateFundMovements.organizationId, orgId),
+          eq(realEstateFundMovements.sourceType, sourceType),
+          eq(realEstateFundMovements.sourceId, sourceId),
+          eq(realEstateFundMovements.status, "true"),
+        ),
+      )
+      .limit(1);
+    const found = rows[0];
+    if (!found) return null;
+    return this.db.transaction(async (tx) => {
+      const fund = await this.lockFund(tx, Number(found.fundId), orgId);
+      const [mv] = await tx
+        .select()
+        .from(realEstateFundMovements)
+        .where(and(eq(realEstateFundMovements.id, found.id), eq(realEstateFundMovements.status, "true")))
+        .limit(1);
+      if (!mv) return null;
+      if (mv.direction === "credit" && fund.allowNegative !== 1) {
+        const available = await this.currencyBalanceCents(tx, fund.id, orgId, Number(mv.currencyId));
+        if (available - toCents(mv.amount) < ZERO) {
+          throw new BadRequestException("Annulation impossible : le solde du fonds deviendrait negatif.");
+        }
+      }
+      const why = (reason || "Annulation").trim().slice(0, 255);
+      await tx
+        .update(realEstateFundMovements)
+        .set({ status: "false", voidedAt: sql`CURRENT_TIMESTAMP` as any, voidedBy: userId || null, voidReason: why })
+        .where(eq(realEstateFundMovements.id, mv.id));
+      let reversalEntryId: number | null = null;
+      if (mv.journalEntryId) {
+        const rev = await this.ledger.reverse(Number(mv.journalEntryId), `Annulation mouvement fonds #${mv.id} : ${why}`.slice(0, 200), orgId, userId || undefined);
+        reversalEntryId = rev?.reversalEntryId ?? null;
+      }
+      return { id: Number(mv.id), status: "false", reversalEntryId };
+    });
+  }
+
+  /** Mouvement manuel (opening | owner_deposit | adjustment) saisi depuis l API. */
+  async createManualMovement(fundId: number, dto: CreateFundMovementDto, orgId: number, userId: number) {
+    if (!MANUAL_SOURCE_TYPES.includes(dto.sourceType)) {
+      throw new BadRequestException("Type de mouvement manuel invalide.");
+    }
+    return this.db.transaction((tx) =>
+      this.recordMovement(tx, {
+        fundId,
+        orgId,
+        direction: dto.direction,
+        amount: dto.amount,
+        currencyId: dto.currencyId,
+        movementDate: dto.date,
+        sourceType: dto.sourceType,
+        sourceId: null,
+        propertyId: dto.propertyId ?? null,
+        paymentMethod: dto.paymentMethod,
+        note: dto.note ?? null,
+        userId,
+      }),
+    );
+  }
+
+  /**
+   * Annulation logique + contre-passation ledger. Admin de l organisation requis.
+   * `manualOnly` (defaut) : l API n annule que les mouvements manuels ; les mouvements issus
+   * d une source (frais, charge, maintenance, paie) s annulent via leur propre flux.
+   */
+  async voidMovement(
+    fundId: number,
+    movementId: number,
+    reason: string,
+    orgId: number,
+    userId: number,
+    roleId: number,
+    manualOnly = true,
+  ) {
+    if (!reason || !reason.trim()) throw new BadRequestException("Un motif est obligatoire.");
+    await this.assertOrgAdmin(roleId, orgId);
+    return this.db.transaction(async (tx) => {
+      const fund = await this.lockFund(tx, fundId, orgId);
+      const rows = await tx
+        .select()
+        .from(realEstateFundMovements)
+        .where(
+          and(
+            eq(realEstateFundMovements.id, movementId),
+            eq(realEstateFundMovements.fundId, fundId),
+            eq(realEstateFundMovements.organizationId, orgId),
+          ),
+        )
+        .limit(1);
+      const mv = rows[0];
+      if (!mv) throw new NotFoundException("Mouvement introuvable.");
+      if (mv.status !== "true") throw new ConflictException("Mouvement deja annule.");
+      if (manualOnly && !MANUAL_SOURCE_TYPES.includes(mv.sourceType)) {
+        throw new BadRequestException("Ce mouvement provient d'une autre operation : annulez-la depuis sa source.");
+      }
+      if (mv.direction === "credit" && fund.allowNegative !== 1) {
+        const available = await this.currencyBalanceCents(tx, fundId, orgId, Number(mv.currencyId));
+        if (available - toCents(mv.amount) < ZERO) {
+          throw new BadRequestException(
+            `Annulation impossible : le solde deviendrait negatif (disponible ${fromCents(available)}, mouvement ${mv.amount}).`,
+          );
+        }
+      }
+      const why = reason.trim().slice(0, 255);
+      await tx
+        .update(realEstateFundMovements)
+        .set({ status: "false", voidedAt: sql`CURRENT_TIMESTAMP` as any, voidedBy: userId || null, voidReason: why })
+        .where(eq(realEstateFundMovements.id, movementId));
+      let reversal: { reversalEntryId: number } | null = null;
+      if (mv.journalEntryId) {
+        reversal = await this.ledger.reverse(
+          Number(mv.journalEntryId),
+          `Annulation mouvement fonds #${movementId} : ${why}`.slice(0, 200),
+          orgId,
+          userId || undefined,
+        );
+      }
+      return { id: movementId, status: "false", voidReason: why, reversalEntryId: reversal?.reversalEntryId ?? null };
+    });
+  }
+}

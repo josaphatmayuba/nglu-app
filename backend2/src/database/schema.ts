@@ -985,6 +985,11 @@ export const realEstateOwners = mysqlTable("real_estate_owners", {
   notes: text("notes"),
   // Opt-out du SMS "depense enregistree sur votre bien" (1 = recoit, defaut).
   notifyExpenseSms: tinyint("notify_expense_sms").default(1).notNull(),
+  // Remise au proprietaire (migration 0341) : 1 = biens du gestionnaire lui-meme (pas de remise).
+  isSelfOwned: tinyint("is_self_owned").default(0).notNull(),
+  // Debut du calcul du reste a remettre (NULL = date d activation) + solde d ouverture optionnel.
+  mandateStartDate: date("mandate_start_date", { mode: "string" }),
+  openingBalance: decimal("opening_balance", { precision: 15, scale: 2 }).default("0"),
   isActive: tinyint("is_active").default(1).notNull(),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
@@ -1319,6 +1324,162 @@ export const realEstatePaymentAllocations = mysqlTable("real_estate_payment_allo
   voidedAt: timestamp("voided_at"),
 });
 
+// Remise des loyers encaisses au proprietaire (migration 0341). amount = montant remis,
+// kept_amount = part gardee par le gestionnaire (maintenances). Suppression logique : status 'true'/'false'.
+export const realEstateOwnerRemittances = mysqlTable("real_estate_owner_remittances", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  ownerId: bigint("owner_id", { mode: "number" }).notNull(),
+  remittanceDate: date("remittance_date", { mode: "string" }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }),
+  amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  keptAmount: decimal("kept_amount", { precision: 15, scale: 2 }).default("0").notNull(),
+  paymentMethod: varchar("payment_method", { length: 50 }).default("cash").notNull(),
+  treasurySubAccountId: bigint("treasury_sub_account_id", { mode: "number" }),
+  journalEntryId: bigint("journal_entry_id", { mode: "number" }),
+  note: text("note"),
+  status: varchar("status", { length: 10 }).default("true").notNull(),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  orgOwnerIdx: index("idx_rer_org_owner").on(t.organizationId, t.ownerId),
+}));
+
+// Ventilation d une remise par bien (une remise peut couvrir plusieurs maisons).
+export const realEstateOwnerRemittanceProperties = mysqlTable("real_estate_owner_remittance_properties", {
+  id: serial("id").primaryKey(),
+  remittanceId: bigint("remittance_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  remittanceIdx: index("idx_rerp_remittance").on(t.remittanceId),
+  propertyIdx: index("idx_rerp_property").on(t.propertyId),
+}));
+
+// Solde d ouverture du reste a remettre, par proprietaire ET par devise (migration 0345).
+// Remplace real_estate_owners.opening_balance (conservee, inutilisee).
+export const realEstateOwnerOpeningBalances = mysqlTable("real_estate_owner_opening_balances", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  ownerId: bigint("owner_id", { mode: "number" }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).default("0").notNull(),
+  asOfDate: date("as_of_date", { mode: "string" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  uqOwnerCurrency: unique("uq_reoob_owner_currency").on(t.ownerId, t.currencyId),
+  orgOwnerIdx: index("idx_reoob_org_owner").on(t.organizationId, t.ownerId),
+}));
+
+// Fonds (cagnotte) par bien : syndic | owner | other (migration 0341).
+// Migration 0344 : scope property | shared (fonds commun, property_id NULL, biens dans
+// real_estate_fund_properties) ; allow_negative = 0 bloque un solde negatif par devise.
+export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }),
+  name: varchar("name", { length: 255 }).notNull(),
+  type: varchar("type", { length: 20 }).default("syndic").notNull(),
+  scope: varchar("scope", { length: 20 }).default("property").notNull(),
+  treasurySubAccountId: bigint("treasury_sub_account_id", { mode: "number" }),
+  counterpartSubAccountId: bigint("counterpart_sub_account_id", { mode: "number" }),
+  allowNegative: tinyint("allow_negative").default(0).notNull(),
+  isActive: tinyint("is_active").default(1).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  orgPropertyIdx: index("idx_repf_org_property").on(t.organizationId, t.propertyId),
+}));
+
+// Biens rattaches a un fonds commun (migration 0344). Desactivation logique via is_active.
+export const realEstateFundProperties = mysqlTable("real_estate_fund_properties", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  fundId: bigint("fund_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }).notNull(),
+  isActive: tinyint("is_active").default(1).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  uqFundProperty: unique("uq_refp_fund_property").on(t.fundId, t.propertyId),
+  orgFundIdx: index("idx_refp_org_fund").on(t.organizationId, t.fundId),
+}));
+
+// Mouvements d un fonds (migration 0344). Solde = SUM(credit) - SUM(debit) par currency_id, status 'true'.
+// direction : credit | debit. source_type : lease_fee_payment | property_expense | maintenance_payment |
+// payroll | opening | owner_deposit | adjustment. Annulation logique : status 'false' + voided_*.
+export const realEstateFundMovements = mysqlTable("real_estate_fund_movements", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  fundId: bigint("fund_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }),
+  movementDate: date("movement_date", { mode: "string" }).notNull(),
+  direction: varchar("direction", { length: 10 }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }).notNull(),
+  paymentMethod: varchar("payment_method", { length: 30 }),
+  sourceType: varchar("source_type", { length: 40 }).notNull(),
+  sourceId: bigint("source_id", { mode: "number" }),
+  journalEntryId: bigint("journal_entry_id", { mode: "number" }),
+  note: text("note"),
+  status: varchar("status", { length: 10 }).default("true").notNull(),
+  voidedAt: timestamp("voided_at"),
+  voidReason: varchar("void_reason", { length: 255 }),
+  voidedBy: bigint("voided_by", { mode: "number" }),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  sourceIdx: index("idx_refm_source").on(t.sourceType, t.sourceId, t.status),
+  fundCurrencyStatusIdx: index("idx_refm_fund_currency_status").on(t.fundId, t.currencyId, t.status),
+  orgFundDateIdx: index("idx_refm_org_fund_date").on(t.organizationId, t.fundId, t.movementDate),
+}));
+
+// Autres frais du bail, librement nommes (syndic, nettoyage...), payes a part du loyer (migration 0341).
+// frequency : monthly | quarterly | semiannual | annual | one_time. fund_id = fonds du bien credite.
+export const realEstateLeaseFees = mysqlTable("real_estate_lease_fees", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  leaseId: bigint("lease_id", { mode: "number" }).notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }),
+  frequency: varchar("frequency", { length: 20 }).default("monthly").notNull(),
+  startDate: date("start_date", { mode: "string" }).notNull(),
+  endDate: date("end_date", { mode: "string" }),
+  fundId: bigint("fund_id", { mode: "number" }),
+  isActive: tinyint("is_active").default(1).notNull(),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  orgLeaseIdx: index("idx_relf_org_lease").on(t.organizationId, t.leaseId),
+}));
+
+// Echeances / paiements des frais du bail (paiement d avance sur plusieurs echeances possible).
+// status : pending | partially_paid | paid | voided (voided = suppression logique).
+export const realEstateLeaseFeePayments = mysqlTable("real_estate_lease_fee_payments", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  leaseFeeId: bigint("lease_fee_id", { mode: "number" }).notNull(),
+  dueDate: date("due_date", { mode: "string" }).notNull(),
+  periodLabel: varchar("period_label", { length: 100 }),
+  amountDue: decimal("amount_due", { precision: 15, scale: 2 }).notNull(),
+  amountPaid: decimal("amount_paid", { precision: 15, scale: 2 }).default("0").notNull(),
+  paidAt: date("paid_at", { mode: "string" }),
+  paymentMethod: varchar("payment_method", { length: 50 }),
+  journalEntryId: bigint("journal_entry_id", { mode: "number" }),
+  status: varchar("status", { length: 20 }).default("pending").notNull(),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  leaseFeeDueIdx: index("idx_relfp_fee_due").on(t.leaseFeeId, t.dueDate),
+}));
+
 // Caution / dépôt de garantie : cycle complet (détenu → restitué) avec retenue.
 // Séparé de real_estate_rent_payments pour ne pas être compté comme du loyer.
 export const realEstateSecurityDeposits = mysqlTable("real_estate_security_deposits", {
@@ -1572,7 +1733,10 @@ export const realEstateMaintenanceCosts = mysqlTable("real_estate_maintenance_co
   ticketId: bigint("ticket_id", { mode: "number" }).notNull(),
   type: varchar("type", { length: 50 }).default("service").notNull(),
   description: varchar("description", { length: 500 }).notNull(),
+  // amount = montant PAYE (somme des versements actifs, recalculee a chaque versement, migration 0342).
   amount: decimal("amount", { precision: 15, scale: 2 }).default("0").notNull(),
+  // Montant prevu de la ligne (NULL = ligne ancienne, lue comme amount). Reste = prevu - paye.
+  plannedAmount: decimal("planned_amount", { precision: 15, scale: 2 }),
   currencyId: bigint("currency_id", { mode: "number" }),
   vendorName: varchar("vendor_name", { length: 255 }),
   // Lien vers le referentiel central fournisseurs (compta). vendorName reste en fallback texte legacy.
@@ -1585,6 +1749,15 @@ export const realEstateMaintenanceCosts = mysqlTable("real_estate_maintenance_co
   receiptUrl: varchar("receipt_url", { length: 500 }),
   // Ventilation analytique : la depense est portee sur le projet du chantier.
   projectId: bigint("project_id", { mode: "number" }),
+  // Qui paie (migration 0341) : syndic | owner_kept | owner_fund | manager.
+  paidBy: varchar("paid_by", { length: 20 }).default("owner_kept").notNull(),
+  // Fonds du bien debite (real_estate_property_funds) quand paid_by = syndic | owner_fund.
+  fundId: bigint("fund_id", { mode: "number" }),
+  // Montant d'origine + taux (migration 0343). Le montant en devise du ticket reste la source comptable.
+  originalAmount: decimal("original_amount", { precision: 15, scale: 2 }),
+  originalCurrencyId: bigint("original_currency_id", { mode: "number" }),
+  exchangeRate: decimal("exchange_rate", { precision: 20, scale: 10 }),
+  exchangeRateDate: date("exchange_rate_date", { mode: "string" }),
   isActive: tinyint("is_active").default(1).notNull(),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
@@ -1628,6 +1801,36 @@ export const realEstatePropertyExpenses = mysqlTable("real_estate_property_expen
   // Cache denormalise : somme des paidAmount des echeances actives liees.
   settledAmount: decimal("settled_amount", { precision: 15, scale: 2 }).default("0").notNull(),
   notes: text("notes"),
+  // Migration 0346 : charge payee par un fonds syndic (fund_id), periode YYYY-MM et depense modele source.
+  fundId: bigint("fund_id", { mode: "number" }),
+  chargePeriod: varchar("charge_period", { length: 7 }),
+  templateId: bigint("template_id", { mode: "number" }),
+  isActive: tinyint("is_active").default(1).notNull(),
+  createdBy: bigint("created_by", { mode: "number" }),
+  createdAt: timestamp("created_at"),
+  updatedAt: timestamp("updated_at"),
+}, (t) => ({
+  uqTemplatePeriod: unique("uq_repe_template_period").on(t.templateId, t.chargePeriod),
+  fundIdx: index("idx_repe_fund").on(t.organizationId, t.fundId),
+}));
+
+// Domus (bug 98) : versements sur un cout de maintenance. Chaque versement actif
+// est l evenement comptable (sortie de caisse) ; real_estate_maintenance_costs.amount = somme des actifs.
+// ledgerRelatedId = relatedId des ecritures legacy/ledger en attente ; idempotencyKey = cle du journal.
+export const realEstateMaintenanceCostPayments = mysqlTable("real_estate_maintenance_cost_payments", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  costId: bigint("cost_id", { mode: "number" }).notNull(),
+  ticketId: bigint("ticket_id", { mode: "number" }).notNull(),
+  amount: decimal("amount", { precision: 15, scale: 2 }).default("0").notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }),
+  paidDate: date("paid_date", { mode: "string" }),
+  paymentMethod: varchar("payment_method", { length: 50 }).default("cash").notNull(),
+  receiptUrl: varchar("receipt_url", { length: 500 }),
+  notes: text("notes"),
+  ledgerRelatedId: varchar("ledger_related_id", { length: 64 }),
+  idempotencyKey: varchar("idempotency_key", { length: 100 }),
+  journalEntryId: bigint("journal_entry_id", { mode: "number" }),
   isActive: tinyint("is_active").default(1).notNull(),
   createdBy: bigint("created_by", { mode: "number" }),
   createdAt: timestamp("created_at"),
@@ -2048,6 +2251,7 @@ export const hrPayrolls = mysqlTable("hr_payrolls", {
   rejectionComment: text("rejectionComment"),
   paidAt: timestamp("paidAt"),
   paidBy: bigint("paidBy", { mode: "number" }),
+  fundId: bigint("fund_id", { mode: "number" }),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
 });
@@ -2162,6 +2366,7 @@ export const hrContracts = mysqlTable("hr_contracts", {
   diplomasUrl: varchar("diplomasUrl", { length: 500 }),
   notes: text("notes"),
   status: varchar("status", { length: 30 }).default("draft").notNull(),
+  fundId: bigint("fund_id", { mode: "number" }),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
 });

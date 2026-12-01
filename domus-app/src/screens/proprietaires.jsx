@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import {
   Search, UserPlus, Phone, MapPin, IdCard, Building2, UserRound,
-  Pencil, Trash2, FileSignature, Info,
+  Pencil, Trash2, FileSignature, Info, Wallet,
 } from "lucide-react";
 import { api } from "../api.js";
 import { t, tf } from "../i18n.js";
@@ -16,6 +16,7 @@ import { Modal, FormSection, DomusPropertyField, DomusPropertySelect, ModalActio
 import { DomusPhoneField } from "../components/PhoneField.jsx";
 import { SignaturePad } from "../components/SignaturePad.jsx";
 import { useConfirm, useToast } from "../components/Dialog.jsx";
+import { OwnerAccountModal } from "./ownerAccount.jsx";
 
 const OWNER_TYPE_OPTIONS = [["individual", "Individuel"], ["company", "Société"]];
 
@@ -115,6 +116,7 @@ export function Proprietaires({ go } = {}) {
 
   const [query, setQuery] = useState("");
   const [modal, setModal] = useState(null);
+  const [accountOwner, setAccountOwner] = useState(null);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
 
@@ -234,6 +236,9 @@ export function Proprietaires({ go } = {}) {
               </div>
               <div className="immo-tenant-divider" />
               <div className="immo-tenant-lease" style={{ display: "flex", flexDirection: "column", gap: 8, justifyContent: "center" }}>
+                <button type="button" className="btn btn-sm" style={{ minHeight: 44 }} onClick={() => setAccountOwner(owner)}>
+                  <Wallet size={14} /> {t("Compte propriétaire")}
+                </button>
                 <button type="button" className="btn btn-sm" onClick={() => { setActionError(""); setModal(ownerToForm(owner)); }}>
                   <Pencil size={14} /> {t("Modifier")}
                 </button>
@@ -244,6 +249,14 @@ export function Proprietaires({ go } = {}) {
             </article>
           ))}
         </div>
+      )}
+
+      {accountOwner && (
+        <OwnerAccountModal
+          owner={accountOwner}
+          properties={properties.filter((p) => Number(p.ownerId) === Number(accountOwner.id))}
+          onClose={() => setAccountOwner(null)}
+        />
       )}
 
       {modal && (

@@ -177,6 +177,11 @@ export const DATA_UPDATE_RULES: Record<DataUpdateEntity, DataUpdateRule> = {
       "DELETE /property-management/maintenance/:id",
       "GET /property-management/maintenance/:id/costs",
       "POST /property-management/maintenance/:id/costs",
+      "PATCH /property-management/maintenance/costs/:costId",
+      "DELETE /property-management/maintenance/costs/:costId",
+      "POST /property-management/maintenance/costs/:costId/payments",
+      "DELETE /property-management/maintenance/costs/payments/:paymentId",
+      "POST /property-management/maintenance-cost-payments/:paymentId/approve",
     ],
     permissions: [
       "readAll-maintenance",
@@ -186,6 +191,8 @@ export const DATA_UPDATE_RULES: Record<DataUpdateEntity, DataUpdateRule> = {
       "delete-maintenance",
       "readAll-maintenance-cost",
       "create-maintenance-cost",
+      "update-maintenance-cost",
+      "delete-maintenance-cost",
     ],
     tags: ["propertyManagement", "maintenance", "properties", "units", "dashboard"],
     pages: [

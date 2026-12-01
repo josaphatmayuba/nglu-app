@@ -320,6 +320,16 @@ export const api = {
   createOwner: (b) => post("/owners", b),
   updateOwner: (id, b) => put(`/owners/${id}`, b),
   deleteOwner: (id) => del(`/owners/${id}`),
+  // Compte propriétaire / remises (backend2/src/owner-remittance).
+  ownerRemittanceBalance: (id) => get(`/owners/${id}/remittance-balance`),
+  ownerRemittances: (id) => get(`/owners/${id}/remittances`),
+  createOwnerRemittance: (id, b) => post(`/owners/${id}/remittances`, b),
+  // Annulation = suppression logique côté serveur (motif obligatoire).
+  voidOwnerRemittance: (id, remittanceId, reason) =>
+    jsonFetch(`/owners/${id}/remittances/${remittanceId}`, { method: "DELETE", body: JSON.stringify({ reason }) }),
+  updateOwnerRemittanceSettings: (id, b) => patch(`/owners/${id}/remittance-settings`, b),
+  ownerOpeningBalances: (id) => get(`/owners/${id}/opening-balances`),
+  saveOwnerOpeningBalances: (id, b) => put(`/owners/${id}/opening-balances`, b),
 
   // Délégués : mandataires chargés du suivi de loyer. Ils reçoivent les mêmes
   // annonces que le propriétaire sur le périmètre qui leur est affecté.
@@ -470,6 +480,18 @@ export const api = {
   maintenanceCosts: (id) => get(`/maintenance/${id}/costs`),
   addMaintenanceCost: (id, b) => post(`/maintenance/${id}/costs`, b),
   deleteMaintenanceCost: (id) => del(`/maintenance/costs/${id}`),
+  // Versements sur un cout (bug 98) : seul le verse sort de la caisse. Recu en multipart (champ "receipt").
+  addMaintenanceCostPayment: (costId, fields, file) => {
+    const form = new FormData();
+    Object.entries(fields || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") form.append(key, String(value));
+    });
+    if (file) form.append("receipt", file);
+    return multipartFetch(`/maintenance/costs/${costId}/payments`, form);
+  },
+  deleteMaintenanceCostPayment: (paymentId) => del(`/maintenance/costs/payments/${paymentId}`),
+  updateMaintenanceCost: (costId, b) => patch(`/maintenance/costs/${costId}`, b),
+  maintenanceCostPaymentReceiptUrl: (paymentId) => openAuthenticatedFile(`/maintenance/costs/payments/${paymentId}/receipt-file`),
   // Etats des lieux (entree / sortie). Photos : toujours via fetchAuthenticatedBlob (jamais d URL avec token).
   leaseInspections: (leaseId) => get(`/leases/${leaseId}/inspections`),
   createInspection: (leaseId, b) => post(`/leases/${leaseId}/inspections`, b),

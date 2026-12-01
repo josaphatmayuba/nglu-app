@@ -3,6 +3,7 @@ import { DatabaseModule } from "../database/database.module";
 import { LedgerModule } from "../ledger/ledger.module";
 import { WorkflowModule } from "../workflow/workflow.module";
 import { SystemEmailModule } from "../system-email/system-email.module";
+import { RealEstateFundsModule } from "../real-estate-funds/funds.module";
 import {
   AwardController,
   AwardHistoryController,
@@ -33,7 +34,7 @@ import { HrService } from "./hr.service";
 import { ObjectStorageService } from "../property-management/object-storage.service";
 
 @Module({
-  imports: [DatabaseModule, SystemEmailModule, LedgerModule, WorkflowModule],
+  imports: [DatabaseModule, SystemEmailModule, LedgerModule, WorkflowModule, RealEstateFundsModule],
   controllers: [
     HrController,
     DesignationController,

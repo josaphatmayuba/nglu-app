@@ -157,6 +157,12 @@ export class CreateSalaryHistoryDto {
 export class UpdateSalaryHistoryDto extends PartialType(CreateSalaryHistoryDto) {}
 
 export class CreateHrPayrollDto {
+  // Fonds syndic payeur (migration 0347), copie depuis le contrat, modifiable avant paiement.
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  fundId?: number | null;
+
   @Type(() => Number)
   @IsNumber()
   userId: number;
@@ -449,6 +455,12 @@ export class UpdateHrLeaveRequestDto extends PartialType(CreateHrLeaveRequestDto
 }
 
 export class CreateHrContractDto {
+  // Fonds syndic payeur par defaut des paies de ce contrat (migration 0347).
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  fundId?: number | null;
+
   @Type(() => Number)
   @IsNumber()
   userId: number;
@@ -1107,6 +1119,10 @@ export class HrAiChatDto {
 }
 
 export class PayrollApprovalDto {
+  @IsOptional()
+  @IsString()
+  paymentMethod?: string | null;
+
   @IsOptional()
   @Type(() => Number)
   @IsNumber()

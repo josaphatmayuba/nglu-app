@@ -9,6 +9,7 @@ import {
   journalEntryLines,
   projects,
   realEstateMaintenanceCosts,
+  realEstateMaintenanceCostPayments,
   realEstateMaintenanceRequests,
   subAccounts,
 } from "../database/schema";
@@ -105,9 +106,12 @@ export class ProjectsService {
       join ${journalEntries} e
         on e.id = l.entry_id
        and e.organization_id = l.organization_id
+      join ${realEstateMaintenanceCostPayments} pay
+        on pay.organization_id = l.organization_id
+       and e.related_id = pay.ledger_related_id collate utf8mb4_0900_ai_ci
       join ${realEstateMaintenanceCosts} c
-        on c.organization_id = l.organization_id
-       and e.related_id = cast(c.id as char) collate utf8mb4_0900_ai_ci
+        on c.id = pay.cost_id
+       and c.organization_id = pay.organization_id
       left join ${realEstateMaintenanceRequests} m
         on m.id = c.ticket_id
        and m.organization_id = c.organization_id
@@ -116,6 +120,7 @@ export class ProjectsService {
         and e.source_module = 'maintenance'
         and l.project_id is null
         and coalesce(c.is_active, 1) = 1
+        and coalesce(pay.is_active, 1) = 1
         and coalesce(c.project_id, m.project_id) is not null
     `);
   }
@@ -167,18 +172,27 @@ export class ProjectsService {
    * (principe SIFA : jamais de somme inter-devises).
    */
   private async maintenanceCostsMissingFromLedger(projectId: number, orgId: number) {
+    // Un versement actif sans ecriture postee = sortie de caisse pas encore comptabilisee.
     const rows = await this.db
       .select({
         currencyId: realEstateMaintenanceCosts.currencyId,
         currencyCode: currencies.currencyCode,
-        amount: sql<string>`coalesce(sum(${realEstateMaintenanceCosts.amount}), 0)`,
+        amount: sql<string>`coalesce(sum(${realEstateMaintenanceCostPayments.amount}), 0)`,
         count: sql<string>`count(*)`,
       })
-      .from(realEstateMaintenanceCosts)
+      .from(realEstateMaintenanceCostPayments)
+      .innerJoin(
+        realEstateMaintenanceCosts,
+        and(
+          eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId),
+          eq(realEstateMaintenanceCosts.organizationId, realEstateMaintenanceCostPayments.organizationId),
+        ),
+      )
       .leftJoin(currencies, eq(currencies.id, realEstateMaintenanceCosts.currencyId))
       .where(
         and(
-          eq(realEstateMaintenanceCosts.organizationId, orgId),
+          eq(realEstateMaintenanceCostPayments.organizationId, orgId),
+          eq(realEstateMaintenanceCostPayments.isActive, 1),
           eq(realEstateMaintenanceCosts.projectId, projectId),
           eq(realEstateMaintenanceCosts.isActive, 1),
           sql`not exists (
@@ -186,7 +200,7 @@ export class ProjectsService {
             from ${journalEntries} e
             where e.organization_id = ${orgId}
               and e.source_module = 'maintenance'
-              and e.related_id = cast(${realEstateMaintenanceCosts.id} as char) collate utf8mb4_0900_ai_ci
+              and e.related_id = ${realEstateMaintenanceCostPayments.ledgerRelatedId} collate utf8mb4_0900_ai_ci
               and e.status = 'posted'
           )`,
         ),
