@@ -362,6 +362,8 @@ export class CreateBatiproFundDto {
   contributor_phone?: string;
   @IsOptional() @IsString() @MaxLength(120) reference?: string;
   @IsOptional() @IsString() @MaxLength(5000) notes?: string;
+  /** Alimentation PAR TRANSFERT : compte de tresorerie source (remplace la contrepartie apport). Optionnel. */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) source_treasury_account_id?: number;
 }
 
 export class CancelBatiproFundDto {

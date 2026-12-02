@@ -74,7 +74,7 @@ function makeService(opts: {
               if (name === "subAccounts") return Promise.resolve(subAccountRow ? [subAccountRow] : []);
               return Promise.resolve([]);
             },
-            orderBy: () => Promise.resolve(paymentRow ? [paymentRow] : []),
+            orderBy: () => Object.assign(Promise.resolve(paymentRow ? [paymentRow] : []), { limit: () => Promise.resolve([]) }),
           }),
           leftJoin: () => terminal(),
         });

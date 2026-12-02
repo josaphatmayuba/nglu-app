@@ -63,6 +63,7 @@ import { RealtimeDataPublisher } from "../realtime/realtime-data-publisher.servi
 import { SystemEmailService } from "../system-email/system-email.service";
 import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.service";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { FundsService } from "../real-estate-funds/funds.service";
 import { ProjectsService } from "../projects/projects.service";
 import { WorkflowService } from "../workflow/workflow.service";
@@ -201,7 +202,14 @@ export class PropertyManagementService implements OnModuleInit {
     @Optional() private readonly contracts?: ContractsService,
     // Fonds syndic : debit du fonds pour les charges et versements de maintenance paid_by=syndic (migration 0346).
     @Optional() private readonly funds?: FundsService,
+    // Sous-caisses par activite (route "domus:cash"). Optionnel : repli sur un resolveur local.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
 
   /** Approuve les versements en attente d un cout de maintenance ; comptabilise a l'approbation finale. */
   async approveMaintenanceCost(costId: number, comment: string | undefined, orgId: number, userId?: number) {
@@ -5215,7 +5223,7 @@ export class PropertyManagementService implements OnModuleInit {
 
     if (amount > 0) {
       const debitId =
-        input.paymentAccountId ?? (await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(input.method)));
+        input.paymentAccountId ?? (await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(input.method)));
       const revenueId = await this.getOrCreateSubAccount("Short-term Rental Revenue", 5, orgId); // 5 = Revenue
       const particulars = input.notes || `Séjour ${reservation.reference} — ${reservation.guestName}`;
 
@@ -5522,10 +5530,26 @@ export class PropertyManagementService implements OnModuleInit {
       .where(and(eq(subAccounts.name, name), eq(subAccounts.organizationId, orgId)))
       .limit(1);
     if (existing.length) return existing[0].id;
+    // Racine du plan comptable DE CETTE ORG (ids 2/5/6 = Liability/Revenue/Expense de l org 1 seulement).
+    const rootName = ({ 2: "Liability", 5: "Revenue", 6: "Expense" } as Record<number, string>)[accountId];
+    let rootId: number | null = null;
+    if (rootName) {
+      const roots = await this.db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(and(eq(accounts.name, rootName), eq(accounts.organizationId, orgId)))
+        .orderBy(asc(accounts.id))
+        .limit(1);
+      rootId = roots[0]?.id ?? null;
+    }
+    if (rootId == null) {
+      if (orgId !== 1) throw new BadRequestException(`Compte racine ${rootName ?? accountId} introuvable pour l'organisation ${orgId}.`);
+      rootId = accountId;
+    }
     const [result] = await this.db.insert(subAccounts).values({
       organizationId: orgId,
       name,
-      accountId,
+      accountId: rootId,
       status: "true",
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
@@ -7459,14 +7483,10 @@ export class PropertyManagementService implements OnModuleInit {
     // Fonds syndic : credit du passif Fonds syndic (solde par le mouvement du fonds), aucune sortie de caisse.
     const creditId = fromSyndicFund
       ? await this.funds!.counterpartAccountId(this.db, Number(cost.fundId), orgId)
-      : await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
+      : await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
     // Sous-compte "Maintenance" de CETTE org (isolation P2).
-    const maintenanceSubAccount = await this.db
-      .select({ id: subAccounts.id })
-      .from(subAccounts)
-      .where(and(eq(subAccounts.name, "Maintenance"), eq(subAccounts.organizationId, orgId)))
-      .limit(1);
-    const debitId = maintenanceSubAccount[0]?.id ?? 12;
+    // Cree sous la racine Expense de l org s il manque (jamais l id d une autre org).
+    const debitId = await this.getOrCreateExpenseSubAccount("Maintenance", orgId);
     const particulars = `${({ labour: "Labour", materiel: "Matériel", transport: "Transport" } as Record<string, string>)[cost.type] ?? "Service"}:${cost.description}${cost.vendorName ? ` — ${cost.vendorName}` : ""}`;
 
     // Journal legacy de caisse : saute pour un versement du fonds syndic (pas de sortie de caisse).
@@ -7944,7 +7964,7 @@ export class PropertyManagementService implements OnModuleInit {
     // Fonds syndic / credit Compte syndic) solde ce passif. Aucune sortie de caisse, aucun doublon.
     const creditId = input.fundId
       ? await this.funds!.counterpartAccountId(this.db, input.fundId, orgId)
-      : await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
+      : await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
     const accountName = PropertyManagementService.PROPERTY_EXPENSE_CATEGORY_ACCOUNT[input.category] ?? "Frais de bureau et divers";
     const debitId = await this.getOrCreateExpenseSubAccount(accountName, orgId);
 
@@ -8985,7 +9005,7 @@ export class PropertyManagementService implements OnModuleInit {
     // Ecriture comptable : DEBIT dette (capital) + DEBIT charge (interets)
     // [+ DEBIT charge (escrow)] / CREDIT tresorerie pour le total.
     const paymentMethod = input.paymentMethod ?? "bank";
-    const creditId = await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(paymentMethod));
+    const creditId = await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(paymentMethod));
     const liabilityId = await this.getOrCreateLiabilitySubAccount(
       PropertyManagementService.MORTGAGE_LIABILITY_ACCOUNT,
       orgId,
@@ -9615,7 +9635,7 @@ export class PropertyManagementService implements OnModuleInit {
     orgId: number,
   ): Promise<number> {
     const kind = PropertyManagementService.treasuryMethodOf(method);
-    return kind ? this.resolveTreasuryAccount(orgId, kind) : fallbackId;
+    return kind ? this.resolveRoutedTreasuryAccount(orgId, kind) : fallbackId;
   }
 
   // Mapping UNIQUE moyen de paiement -> tresorerie, partage par loyer, caution,
@@ -9650,6 +9670,13 @@ export class PropertyManagementService implements OnModuleInit {
     bank: "Bank",
     mobile_money: "Mobile Money",
   } as const;
+
+  // Tresorerie Domus avec sous-caisse : route "domus:cash" (especes seulement) si configuree, sinon
+  // comportement historique (resolveTreasuryAccount). NE PAS utiliser pour la caution (reste sur Cash central).
+  private async resolveRoutedTreasuryAccount(orgId: number, method: "cash" | "bank" | "mobile_money"): Promise<number> {
+    const routed = await this.treasury.findRoute(orgId, "domus", method);
+    return routed ?? this.resolveTreasuryAccount(orgId, method);
+  }
 
   // Helper UNIQUE de tresorerie Domus (loyer, caution, sejour, maintenance,
   // property_expense, hypotheque) : sous-compte d'actif Cash / Bank / Mobile Money

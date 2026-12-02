@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { buildMaterialCleanupPreview, detectServiceCategory } from "./material-cleanup.util";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
@@ -39,10 +39,13 @@ import {
   subAccounts,
   supplierTags,
   suppliers,
+  transactionTypeRules,
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
+import { TreasuryService } from "../ledger/treasury.service";
 import { ProjectsService } from "../projects/projects.service";
 import { ObjectStorageService } from "../property-management/object-storage.service";
 import { BatiproOwnerNotifier } from "./batipro-owner-notifier.service";
@@ -110,7 +113,21 @@ export class BatiproService {
     private readonly ocr: OcrService,
     private readonly projectsService: ProjectsService,
     private readonly ownerNotifier: BatiproOwnerNotifier,
+    // Sous-caisses par activite (route "batipro:cash"). Optionnels : sans route, comportement inchange.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
+    @Optional() private readonly treasuryService?: TreasuryService,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
+
+  /** Substitution du role "cash" par la sous-caisse BatiPro si une route existe ; {} sinon (comportement actuel). */
+  private async cashRouteOverrides(orgId: number): Promise<{ accountOverrides?: Record<string, number> }> {
+    const routed = await this.treasury.findRoute(orgId, "batipro", "cash");
+    return routed != null ? { accountOverrides: { cash: routed } } : {};
+  }
 
   // Resout le project_id du REGISTRE PARTAGE `projects` correspondant a un
   // chantier BatiPro (source_system='batipro', external_ref = id du chantier).
@@ -4762,6 +4779,7 @@ export class BatiproService {
                 cash: amount,
               },
               dimensions: { projectId: analyticProjectId },
+              ...(await this.cashRouteOverrides(orgId)),
             }
           : {
               type: "batipro_supplier_payment",
@@ -4777,6 +4795,7 @@ export class BatiproService {
                 cash: amount,
               },
               dimensions: { projectId: analyticProjectId },
+              ...(await this.cashRouteOverrides(orgId)),
             },
         orgId,
         userId,
@@ -5059,6 +5078,7 @@ export class BatiproService {
           ...(paymentRate != null ? { exchangeRate: fxRateToNumber(paymentRate) } : {}),
           amountsByRole: { payable: fromCents(amountC), cash: fromCents(amountC) },
           dimensions: { projectId: analyticProjectId },
+          ...(await this.cashRouteOverrides(orgId)),
         },
         orgId,
         userId,
@@ -6203,6 +6223,32 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
     let result: { id: number; deferred?: boolean };
     try {
       const analyticProjectId = await this.resolveAnalyticProjectId(projectId, orgId);
+      // Sous-caisse : l'encaissement en especes va dans la caisse BatiPro si une route existe ; un
+      // transfert depuis une caisse existante remplace la contrepartie (apport) par ce compte de tresorerie.
+      const accountOverrides: Record<string, number> = {};
+      if (input.payment_method === "cash") {
+        const routed = await this.treasury.findRoute(orgId, "batipro", "cash");
+        if (routed != null) accountOverrides.cash = routed;
+      }
+      if (input.source_treasury_account_id != null) {
+        const sourceId = Number(input.source_treasury_account_id);
+        if (!this.treasuryService || !(await this.treasuryService.isTreasuryAccount(orgId, sourceId))) {
+          throw new BadRequestException("Compte de tresorerie source inconnu pour cette organisation.");
+        }
+        const [destRule] = await this.db
+          .select({ accountId: transactionTypeRules.accountId })
+          .from(transactionTypeRules)
+          .where(and(
+            eq(transactionTypeRules.organizationId, orgId),
+            eq(transactionTypeRules.type, "batipro_project_funding"),
+            eq(transactionTypeRules.role, input.payment_method),
+            eq(transactionTypeRules.isActive, 1),
+          ))
+          .limit(1);
+        const destId = accountOverrides[input.payment_method] ?? (destRule ? Number(destRule.accountId) : null);
+        if (destId === sourceId) throw new BadRequestException("La caisse source et la caisse de destination doivent etre differentes.");
+        accountOverrides[fundingNature] = sourceId;
+      }
       result = await this.ledger.postByRules(
         {
           type: "batipro_project_funding",
@@ -6215,6 +6261,7 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
           currencyId: currency.id,
           amountsByRole: { [input.payment_method]: Number(amountStr), [fundingNature]: Number(amountStr) },
           dimensions: { projectId: analyticProjectId },
+          ...(Object.keys(accountOverrides).length ? { accountOverrides } : {}),
         },
         orgId,
         userId,

@@ -1,9 +1,10 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { and, eq } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import { currencies, ktCashSessions, ktExpenses, subAccounts } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
 
 /**
  * Branchement comptable de KodaTill vers le grand livre ERP/SIFA (SCRUM-307, Phase 5).
@@ -31,7 +32,20 @@ export class KodatillAccountingService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly ledger: LedgerService,
+    // Sous-caisses par activite (route "kodatill:cash"). Optionnel : repli sur un resolveur local.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
+
+  /** Caisse KodaTill : route "kodatill:cash" si configuree, sinon sous-compte Cash existant (jamais cree ici). */
+  private async resolveCashAccountId(orgId: number): Promise<number | null> {
+    const routed = await this.treasury.findRoute(orgId, "kodatill", "cash");
+    return routed ?? (await this.findSubAccountId(KodatillAccountingService.ACCOUNT_CASH, orgId));
+  }
 
   /**
    * Comptes canoniques du plan comptable partage (chart-of-accounts.ts + migration 0149).
@@ -205,7 +219,7 @@ export class KodatillAccountingService {
       // Rien a comptabiliser du tout (session neutre : ni encaissement, ni ecart).
       if (cashSigned === 0 && salesSigned === 0 && variance === 0) return null;
 
-      const cashAccountId = await this.findSubAccountId(KodatillAccountingService.ACCOUNT_CASH, orgId);
+      const cashAccountId = await this.resolveCashAccountId(orgId);
       const salesAccountId = await this.findSubAccountId(KodatillAccountingService.ACCOUNT_SALES, orgId);
       if (!cashAccountId || !salesAccountId) {
         console.warn(
@@ -328,7 +342,7 @@ export class KodatillAccountingService {
       const expenseAccountId =
         (await this.findSubAccountId(KodatillAccountingService.ACCOUNT_EXPENSE_GENERIC, orgId)) ??
         (await this.findSubAccountId(KodatillAccountingService.ACCOUNT_EXPENSE_FALLBACK, orgId));
-      const cashAccountId = await this.findSubAccountId(KodatillAccountingService.ACCOUNT_CASH, orgId);
+      const cashAccountId = await this.resolveCashAccountId(orgId);
       if (!expenseAccountId || !cashAccountId) {
         console.warn(
           `[KodaTill] Depense #${expenseId} non comptabilisee : compte de charge generique ou "Cash" absent du plan comptable de l'org ${orgId}.`,

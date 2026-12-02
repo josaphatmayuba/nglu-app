@@ -29,6 +29,8 @@ const ACCS: AccRow[] = [
   { id: 1, name: "Asset", organizationId: 1 },
   { id: 201, name: "Asset", organizationId: 2 },
   { id: 401, name: "Asset", organizationId: 4 },
+  // Racine Expense de l org 2 : le sous-compte de charge est cree sous la racine de SON org.
+  { id: 202, name: "Expense", organizationId: 2 },
 ];
 
 function makeService() {

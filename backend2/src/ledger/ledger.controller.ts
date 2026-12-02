@@ -22,9 +22,12 @@ import {
   CreatePeriodDto,
   PostByRulesDto,
   ReverseEntryDto,
+  TreasuryContributionDto,
+  TreasuryTransferDto,
 } from "./dto/ledger.dto";
 import { ExchangeService } from "./exchange.service";
 import { LedgerService } from "./ledger.service";
+import { TreasuryService } from "./treasury.service";
 
 @ApiTags("ledger")
 @Controller("ledger")
@@ -33,6 +36,7 @@ export class LedgerController {
   constructor(
     private readonly ledger: LedgerService,
     private readonly exchange: ExchangeService,
+    private readonly treasury: TreasuryService,
   ) {}
 
   @ApiOperation({ summary: "Comptabilise une ecriture en partie double" })
@@ -248,6 +252,47 @@ export class LedgerController {
     @Query("endDate") endDate?: string,
   ) {
     return this.ledger.ledgerForAccount(accountId, orgId, roleId, { startDate, endDate });
+  }
+
+  // ─── Tresorerie (sous-caisses par activite) ─────────────────────────────────
+  // Place AVANT @Get(":id") sinon "/ledger/treasury-accounts" matcherait la route :id.
+
+  @ApiOperation({ summary: "Comptes de tresorerie de l'org avec solde par devise" })
+  @ApiOkResponse({ description: "Comptes de tresorerie" })
+  @Permissions("readAll-transaction")
+  @Get("treasury-accounts")
+  treasuryAccounts(@CurrentOrg() orgId: number) {
+    return this.treasury.listTreasuryAccounts(orgId);
+  }
+
+  @ApiOperation({ summary: "Transfert entre deux comptes de tresorerie (une devise par operation)" })
+  @ApiCreatedResponse({ description: "Transfert comptabilise" })
+  @Permissions("create-transaction")
+  @Post("treasury-transfer")
+  treasuryTransfer(@Body() body: TreasuryTransferDto, @CurrentOrg() orgId: number, @CurrentUserId() userId: number) {
+    return this.treasury.transfer(body, orgId, userId);
+  }
+
+  @ApiOperation({ summary: "Annule un transfert ou un apport de tresorerie (contre-passation)" })
+  @ApiCreatedResponse({ description: "Contre-passation creee" })
+  @ApiParam({ name: "id", type: Number })
+  @Permissions("update-transaction")
+  @Post("treasury-transfer/:id/cancel")
+  treasuryTransferCancel(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: ReverseEntryDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+  ) {
+    return this.treasury.cancel(id, body.reason, orgId, userId);
+  }
+
+  @ApiOperation({ summary: "Apport en compte courant associe : debit tresorerie / credit Compte courant associe" })
+  @ApiCreatedResponse({ description: "Apport comptabilise" })
+  @Permissions("create-transaction")
+  @Post("treasury-contribution")
+  treasuryContribution(@Body() body: TreasuryContributionDto, @CurrentOrg() orgId: number, @CurrentUserId() userId: number) {
+    return this.treasury.contribute(body, orgId, userId);
   }
 
   // ─── Echange de devise (modele bancaire) ────────────────────────────────────

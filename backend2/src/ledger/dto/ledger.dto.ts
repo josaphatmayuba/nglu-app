@@ -262,3 +262,28 @@ export class PostByRulesDto {
   @IsString()
   idempotencyKey?: string;
 }
+
+export class TreasuryTransferDto {
+  @ApiProperty() @IsInt() fromAccountId!: number;
+  @ApiProperty() @IsInt() toAccountId!: number;
+  @ApiProperty({ description: "Montant strictement positif, 2 decimales max" })
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  amount!: number;
+  @ApiProperty() @IsInt() currencyId!: number;
+  @ApiPropertyOptional() @IsOptional() @IsString() date?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() description?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() idempotencyKey?: string;
+}
+
+export class TreasuryContributionDto {
+  @ApiProperty() @IsInt() toAccountId!: number;
+  @ApiProperty({ description: "Montant strictement positif, 2 decimales max" })
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  amount!: number;
+  @ApiProperty() @IsInt() currencyId!: number;
+  @ApiPropertyOptional() @IsOptional() @IsString() date?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() description?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() idempotencyKey?: string;
+}
