@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import * as bcrypt from "bcryptjs";
-import { and, count, desc, eq, inArray, like, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
 import { ObjectStorageService } from "../property-management/object-storage.service";
 
@@ -50,6 +50,7 @@ import type { Database } from "../database/types";
 import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import { LedgerService } from "../ledger/ledger.service";
 import { TreasuryResolver } from "../ledger/treasury-resolver";
+import { treasuryMethodOf } from "../ledger/treasury-method";
 import { FundsService } from "../real-estate-funds/funds.service";
 import { WorkflowService } from "../workflow/workflow.service";
 import {
@@ -965,13 +966,110 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const current = await this.findPayroll(id, orgId) as Record<string, any>;
     if (String(current.status) !== "validated") throw new BadRequestException(`Cannot mark as paid a payroll with status "${current.status}". Validate it first.`);
     if (current.fundId) return this.payPayrollFromFund(id, current, paidBy, orgId, paymentMethod);
-    await this.db.update(hrPayrolls).set({
-      status: "paid",
-      paidBy: paidBy ?? null,
-      paidAt: sql`CURRENT_TIMESTAMP`,
-      updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrPayrolls.id, id));
-    return this.findPayroll(id);
+    return this.payPayrollFromTreasury(id, current, paidBy, orgId, paymentMethod);
+  }
+
+  /** Ecriture de paiement de bulletin encore active (non contre-passee) : payroll_paid ou fonds syndic. */
+  private async activePayrollPaymentEntry(orgId: number, payrollId: number): Promise<{ id: number; sourceModule: string | null } | null> {
+    const [row] = await this.db
+      .select({ id: journalEntries.id, sourceModule: journalEntries.sourceModule })
+      .from(journalEntries)
+      .where(and(
+        eq(journalEntries.organizationId, orgId),
+        eq(journalEntries.relatedId, String(payrollId)),
+        inArray(journalEntries.sourceModule, ["payroll_paid", "hr_payroll_fund"]),
+        eq(journalEntries.status, "posted"),
+        isNull(journalEntries.reversedById),
+        isNull(journalEntries.reversalOfId),
+      ))
+      .orderBy(desc(journalEntries.id))
+      .limit(1);
+    return row ? { id: Number(row.id), sourceModule: row.sourceModule ?? null } : null;
+  }
+
+  /** Cle d idempotence du paiement : payroll_paid:<id>, suffixee si une ecriture precedente a ete contre-passee. */
+  private async nextPayrollPaidKey(orgId: number, payrollId: number): Promise<string> {
+    const base = `payroll_paid:${payrollId}`;
+    const rows = await this.db
+      .select({ key: journalEntries.idempotencyKey })
+      .from(journalEntries)
+      .where(and(
+        eq(journalEntries.organizationId, orgId),
+        or(eq(journalEntries.idempotencyKey, base), like(journalEntries.idempotencyKey, `${base}:%`)),
+      ));
+    return rows.length ? `${base}:${rows.length + 1}` : base;
+  }
+
+  /**
+   * Paie manuelle (sans fonds) : passage a payee ET sortie de tresorerie au grand livre, dans UNE
+   * transaction (si le grand livre refuse, le bulletin reste "validated"). Debit charge Salary / credit
+   * tresorerie : especes -> route "hr:cash" sinon Cash ; banque -> Bank ; mobile money -> Mobile Money ;
+   * moyen absent/inconnu -> Cash (signale par payment.defaultedToCash). Montant = net a payer exact,
+   * devise du bulletin (repli devise par defaut). Pas de double comptage : si une ecriture de paiement
+   * active existe deja pour ce bulletin, rien n est reposte.
+   */
+  private async payPayrollFromTreasury(id: number, current: Record<string, any>, paidBy: number | null | undefined, orgId: number | undefined, paymentMethod?: string | null) {
+    const org = Number(orgId ?? current.organizationId ?? 1);
+    const net = Number(current.netSalary);
+    if (!Number.isFinite(net) || net < 0) throw new BadRequestException("Le net a payer du bulletin est invalide (negatif).");
+    // Net a 0 (ex. avances = salaire) : rien ne sort de caisse -> paye SANS ecriture, signale dans la reponse.
+    const zero = net === 0;
+    const currencyId = zero ? 0 : Number(current.currencyId || 0) || Number((await this.resolveDefaultCurrency(org)) || 0);
+    if (!zero && !currencyId) {
+      throw new BadRequestException(`Devise introuvable pour le bulletin #${id} : ni le bulletin ni les parametres de l organisation n ont de devise. Renseignez la devise du bulletin puis reessayez.`);
+    }
+    const detected = treasuryMethodOf(paymentMethod);
+    const method = detected ?? "cash";
+    const creditId = zero ? null : await this.treasury.resolve(org, "hr", method);
+    const expenseId = zero ? null : await this.resolveSalaryExpenseAccount(org);
+    const prior = zero ? null : await this.activePayrollPaymentEntry(org, id);
+    const key = zero || prior ? null : await this.nextPayrollPaidKey(org, id);
+    const today = new Date().toISOString().slice(0, 10);
+    let entryId: number | null = prior?.id ?? null;
+    await this.db.transaction(async (tx) => {
+      const upd: any = await tx.update(hrPayrolls).set({
+        status: "paid",
+        paidBy: paidBy ?? null,
+        paidAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, org), eq(hrPayrolls.status, "validated")));
+      const affected = Array.isArray(upd) ? upd[0]?.affectedRows : upd?.affectedRows;
+      if (affected === 0) throw new BadRequestException("Ce bulletin est deja paye.");
+      if (!key) return; // net nul, ou ecriture deja presente (pas de double comptage)
+      const res: any = await this.ledger.post(
+        {
+          date: today,
+          reference: `PAYROLL-${id}`,
+          particulars: `Paie ${current.period} - bulletin #${id}`,
+          sourceModule: "payroll_paid",
+          relatedId: String(id),
+          currencyId,
+          idempotencyKey: key,
+          lines: [
+            { accountId: expenseId!, side: "DEBIT", amount: net, description: "Salary expense" },
+            { accountId: creditId!, side: "CREDIT", amount: net, description: method === "cash" ? "Cash" : method === "bank" ? "Bank" : "Mobile Money" },
+          ],
+        },
+        org,
+        paidBy ?? undefined,
+      );
+      entryId = res?.id ? Number(res.id) : null;
+    });
+    const payroll = await this.findPayroll(id, org);
+    return {
+      ...(payroll as Record<string, any>),
+      payment: zero
+        ? { entryId: null, noEntry: true, reason: "Net a payer nul : aucune sortie de caisse, aucune ecriture." }
+        : { entryId, treasuryAccountId: creditId, method, defaultedToCash: detected == null, alreadyPosted: !!prior },
+    };
+  }
+
+  /** Annulation du paiement d un bulletin paye sans fonds : contre-passation (jamais de DELETE). */
+  private async reversePayrollPayment(id: number, orgId: number, reason: string, userId?: number | null) {
+    const entry = await this.activePayrollPaymentEntry(orgId, id);
+    if (entry && entry.sourceModule === "payroll_paid") {
+      await this.ledger.reverse(entry.id, reason, orgId, userId ?? undefined);
+    }
   }
 
   /**
@@ -1051,6 +1149,9 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
         .where(and(eq(journalEntries.organizationId, orgId), eq(journalEntries.idempotencyKey, `payroll-fund:${id}`)))
         .limit(1);
       if (entry) await this.ledger.reverse(Number(entry.id), `Suppression du bulletin #${id}`, orgId, userId ?? undefined);
+    } else if (!current.fundId && String(current.status) === "paid") {
+      // Paie manuelle : la sortie de tresorerie est contre-passee (payroll_paid).
+      await this.reversePayrollPayment(id, orgId, `Suppression du bulletin #${id}`, userId);
     }
     return this.deleteRow(hrPayrolls, id, orgId);
   }

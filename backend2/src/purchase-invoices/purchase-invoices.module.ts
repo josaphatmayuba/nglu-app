@@ -9,5 +9,6 @@ import { PurchaseInvoicesService } from "./purchase-invoices.service";
   imports: [DatabaseModule, LedgerModule, WorkflowModule],
   controllers: [PurchaseInvoicesController],
   providers: [PurchaseInvoicesService],
+  exports: [PurchaseInvoicesService],
 })
 export class PurchaseInvoicesModule {}

@@ -765,6 +765,44 @@ export class ApplyDepositToRentDto {
   notes?: string | null;
 }
 
+/**
+ * Correction d'une retenue sur caution restituee creditee a tort en Maintenance :
+ * part imputee sur les echeances impayees (amount) + part a payer plus tard (payableAmount).
+ */
+export class ReclassifyDepositRetentionDto {
+  @ApiProperty({ example: 6400, description: "Part de la retenue imputee sur les echeances impayees (0 si aucune)." })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  amount!: number;
+
+  @ApiPropertyOptional({ example: 25, description: "Part de la retenue gardee pour une facture a payer (passif)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(1e12)
+  payableAmount?: number;
+
+  @ApiPropertyOptional({ example: "Facture electricite VILLA MONTFLEURY a payer" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  payableLabel?: string;
+
+  @ApiPropertyOptional({ example: "2026-12-02", description: "Date de la correction ; aujourd'hui par defaut." })
+  @IsOptional()
+  @IsDateString()
+  applicationDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string | null;
+}
+
 export class CreateMaintenanceDto {
   @ApiProperty({ example: 1 })
   @Type(() => Number)

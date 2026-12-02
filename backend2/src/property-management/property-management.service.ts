@@ -82,6 +82,7 @@ import {
   CollectDepositDto,
   ReturnDepositDto,
   ApplyDepositToRentDto,
+  ReclassifyDepositRetentionDto,
   TerminateLeaseDto,
   CreateTenantDto,
   UpdateTenantDto,
@@ -4615,6 +4616,12 @@ export class PropertyManagementService implements OnModuleInit {
     if (!dep) {
       throw new BadRequestException({ code: "NO_DEPOSIT", message: "Aucune caution detenue pour ce bail." });
     }
+    const dctx = await this.depositDuesContext(lease, dep, leaseId, orgId);
+    return { lease, dep, ...dctx };
+  }
+
+  /** Devise commune caution/bail + echeances eligibles du bail (partage imputation / reclassement). Lecture seule. */
+  private async depositDuesContext(lease: any, dep: any, leaseId: number, orgId: number) {
     const leaseCurrencyId = (lease as any).currencyId ?? null;
     const depCurrencyId = (dep as any).currencyId ?? leaseCurrencyId;
     if (leaseCurrencyId != null && depCurrencyId != null && Number(depCurrencyId) !== Number(leaseCurrencyId)) {
@@ -4635,7 +4642,7 @@ export class PropertyManagementService implements OnModuleInit {
       const { lines } = await this.noticeDueLines(lease, leaseId, orgId);
       dues = lines.map((l, i) => ({ id: i + 1, periodStart: l.periodStart, periodEnd: l.periodEnd, dueDate: l.dueDate, remaining: l.remaining }));
     }
-    return { lease, dep, flagged, decimals, rentApplied, available, terminationDate, dues, currencyId: leaseCurrencyId ?? depCurrencyId };
+    return { flagged, decimals, rentApplied, available, terminationDate, dues, currencyId: leaseCurrencyId ?? depCurrencyId };
   }
 
   private depositSummary(dep: any, rentApplied: number, decimals: number) {
@@ -4726,10 +4733,8 @@ export class PropertyManagementService implements OnModuleInit {
       await this.leaseAllocations.validateExplicit(lease.id, orgId, input.allocations, amount);
     }
 
-    const rentPaymentType = await this.getRentPaymentType(orgId);
+    const prep = await this.prepareDepositRentPosting(lease, amount, orgId);
     const tenantDeposits = await this.getOrCreateLiabilitySubAccount("Tenant Deposits", orgId);
-    const taxAmt = this.computeInclusiveTax(amount, lease as any);
-    const taxType = taxAmt != null && taxAmt > 0 ? await this.getRealEstateTaxTypeOptional(orgId) : null;
 
     // Reservation atomique : echoue (409) si la caution n'a plus assez de disponible.
     const reserved: any = await this.db
@@ -4749,118 +4754,27 @@ export class PropertyManagementService implements OnModuleInit {
       throw new ConflictException({ code: "DEPOSIT_CONFLICT", message: "La caution disponible a change : actualisez et recommencez." });
     }
 
-    const note = input.notes ? `Payé par la caution — ${input.notes}` : "Payé par la caution";
-    const when = new Date(applicationDate);
-    let txId: number | null = null;
-    let taxTxId: number | null = null;
-    let paymentId: number | null = null;
-    try {
-      const [txRes] = await this.db.insert(transactions).values({
-        organizationId: orgId,
-        date: when,
-        debitId: tenantDeposits,
-        creditId: rentPaymentType.creditAccountId,
-        particulars: input.notes || `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
-        amount,
-        currencyId: ctx.currencyId ?? null,
-        type: "OD - Security Deposit Applied to Rent",
-        relatedId: String(lease.id),
-        status: "true",
-        createdAt: sql`CURRENT_TIMESTAMP`,
-        updatedAt: sql`CURRENT_TIMESTAMP`,
-      });
-      txId = Number(txRes.insertId);
-
-      const [payRes] = await this.db.insert(realEstateRentPayments).values({
-        organizationId: orgId,
-        leaseId: lease.id,
-        currencyId: ctx.currencyId ?? null,
-        transactionId: txId,
-        securityDepositId: Number(dep.id),
-        paymentDate: this.requiredDate(applicationDate),
-        amount: this.money(amount),
-        method: "deposit",
-        status: "paid",
-        notes: note,
-        taxAmount: taxAmt != null ? this.money(taxAmt) : null,
-        taxName: taxAmt != null ? ((lease as any).taxName ?? null) : null,
-        createdAt: sql`CURRENT_TIMESTAMP`,
-        updatedAt: sql`CURRENT_TIMESTAMP`,
-      });
-      paymentId = Number(payRes.insertId);
-
-      if (taxType && taxAmt != null) {
-        const [taxRes] = await this.db.insert(transactions).values({
-          organizationId: orgId,
-          date: when,
-          debitId: taxType.debitAccountId,
-          creditId: taxType.creditAccountId,
-          particulars: `${(lease as any).taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})`,
-          amount: taxAmt,
-          currencyId: ctx.currencyId ?? null,
-          type: "Real Estate Tax",
-          relatedId: String(lease.id),
-          status: "true",
-          createdAt: sql`CURRENT_TIMESTAMP`,
-          updatedAt: sql`CURRENT_TIMESTAMP`,
-        });
-        taxTxId = Number(taxRes.insertId);
-      }
-
-      const lines: Array<{ accountId: number; side: "DEBIT" | "CREDIT"; amount: number; description?: string }> = [
-        { accountId: tenantDeposits, side: "DEBIT", amount, description: "Caution imputee sur loyer" },
-        { accountId: rentPaymentType.creditAccountId, side: "CREDIT", amount, description: note },
-      ];
-      if (taxType && taxAmt != null) {
-        lines.push(
-          { accountId: taxType.debitAccountId, side: "DEBIT", amount: taxAmt, description: `${(lease as any).taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})` },
-          { accountId: taxType.creditAccountId, side: "CREDIT", amount: taxAmt, description: `${(lease as any).taxName || "Taxe"} sur loyer` },
-        );
-      }
-      await this.ledger.post(
-        {
-          date: when,
-          reference: `RENT-${paymentId}`,
-          particulars: `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
-          sourceModule: "rent",
-          relatedId: String(lease.id),
-          currencyId: ctx.currencyId ?? undefined,
-          idempotencyKey: `rent-payment:${paymentId}`,
-          lines,
-        },
-        orgId,
-      );
-    } catch (err) {
-      // Compensation : rien n'est poste au ledger, on rend la reservation et on neutralise (soft) les lignes ecrites.
-      try {
-        await this.releaseDepositReservation(Number(dep.id), orgId, amount);
-        for (const id of [txId, taxTxId]) {
-          if (id) {
-            await this.db.update(transactions).set({ status: "false", updatedAt: sql`CURRENT_TIMESTAMP` })
-              .where(and(eq(transactions.id, id), eq(transactions.organizationId, orgId)));
-          }
-        }
-        if (paymentId) {
-          await this.db.update(realEstateRentPayments).set({ status: "voided", updatedAt: sql`CURRENT_TIMESTAMP` })
-            .where(and(eq(realEstateRentPayments.id, paymentId), eq(realEstateRentPayments.organizationId, orgId)));
-        }
-      } catch (compErr: any) {
-        this.logger.error(`applyDepositToRent bail ${leaseId}: compensation echouee : ${compErr?.message ?? compErr}`);
-      }
-      throw err;
-    }
+    const paymentId = await this.writeDepositRentPayment({
+      lease,
+      orgId,
+      depositId: Number(dep.id),
+      currencyId: ctx.currencyId ?? null,
+      amount,
+      applicationDate,
+      prep,
+      debitAccountId: tenantDeposits,
+      debitDescription: "Caution imputee sur loyer",
+      txType: "OD - Security Deposit Applied to Rent",
+      txParticulars: input.notes || `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
+      ledgerParticulars: `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
+      note: input.notes ? `Payé par la caution — ${input.notes}` : "Payé par la caution",
+      release: () => this.releaseDepositReservation(Number(dep.id), orgId, amount),
+      logLabel: `applyDepositToRent bail ${leaseId}`,
+    });
 
     const warnings = [...plan.warnings];
-    if (ctx.flagged) {
-      const w = await this.allocateAfterPayment(lease.id, orgId, paymentId!, mode, input.allocations, userId);
-      if (w) warnings.push(w);
-    }
-    try {
-      await this.advanceLeaseInvoiceDateIfCovered(lease, orgId, applicationDate);
-    } catch (e: any) {
-      this.logger.warn(`applyDepositToRent bail ${leaseId}: nextInvoiceDate non avance : ${e?.message ?? e}`);
-    }
-    await this.publishPaymentUpdate("created", paymentId!, { propertyId: lease.propertyId, unitId: lease.unitId });
+    const w = await this.afterDepositRentPayment(lease, orgId, paymentId, ctx.flagged, mode, input.allocations, userId, applicationDate, `applyDepositToRent bail ${leaseId}`);
+    if (w) warnings.push(w);
 
     const deposit = this.depositSummary(dep, roundMoney(ctx.rentApplied + amount, decimals), decimals);
     // SMS locataire optionnel (best-effort). Jamais le recu de paiement standard.
@@ -4882,6 +4796,391 @@ export class PropertyManagementService implements OnModuleInit {
       allocations: plan.allocations,
       warnings,
       sms,
+    };
+  }
+
+  /** Comptes/taxe d'un paiement de loyer par la caution, resolus AVANT toute reservation. */
+  private async prepareDepositRentPosting(lease: any, amount: number, orgId: number) {
+    const rentPaymentType = await this.getRentPaymentType(orgId);
+    const taxAmt = this.computeInclusiveTax(amount, lease as any);
+    const taxType = taxAmt != null && taxAmt > 0 ? await this.getRealEstateTaxTypeOptional(orgId) : null;
+    return { revenueAccountId: Number(rentPaymentType.creditAccountId), taxAmt, taxType };
+  }
+
+  /**
+   * Ecrit un paiement de loyer regle par la caution (method "deposit", status paid) : transaction
+   * legacy + paiement + taxe eventuelle + ecriture ledger debit <debitAccountId> / credit revenu loyer.
+   * AUCUNE ligne Caisse/Banque. En cas d'echec : release() (reservation) puis neutralisation soft.
+   */
+  private async writeDepositRentPayment(p: {
+    lease: any;
+    orgId: number;
+    depositId: number;
+    currencyId: number | null;
+    amount: number;
+    applicationDate: string;
+    prep: { revenueAccountId: number; taxAmt: number | null; taxType: any };
+    debitAccountId: number;
+    debitDescription: string;
+    txType: string;
+    txParticulars: string;
+    ledgerParticulars: string;
+    note: string;
+    release: () => Promise<void>;
+    logLabel: string;
+  }): Promise<number> {
+    const { lease, orgId, amount, prep } = p;
+    const { taxAmt, taxType } = prep;
+    const when = new Date(p.applicationDate);
+    let txId: number | null = null;
+    let taxTxId: number | null = null;
+    let paymentId: number | null = null;
+    try {
+      const [txRes] = await this.db.insert(transactions).values({
+        organizationId: orgId,
+        date: when,
+        debitId: p.debitAccountId,
+        creditId: prep.revenueAccountId,
+        particulars: p.txParticulars,
+        amount,
+        currencyId: p.currencyId ?? null,
+        type: p.txType,
+        relatedId: String(lease.id),
+        status: "true",
+        createdAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      });
+      txId = Number(txRes.insertId);
+
+      const [payRes] = await this.db.insert(realEstateRentPayments).values({
+        organizationId: orgId,
+        leaseId: lease.id,
+        currencyId: p.currencyId ?? null,
+        transactionId: txId,
+        securityDepositId: p.depositId,
+        paymentDate: this.requiredDate(p.applicationDate),
+        amount: this.money(amount),
+        method: "deposit",
+        status: "paid",
+        notes: p.note,
+        taxAmount: taxAmt != null ? this.money(taxAmt) : null,
+        taxName: taxAmt != null ? ((lease as any).taxName ?? null) : null,
+        createdAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      });
+      paymentId = Number(payRes.insertId);
+
+      if (taxType && taxAmt != null) {
+        const [taxRes] = await this.db.insert(transactions).values({
+          organizationId: orgId,
+          date: when,
+          debitId: taxType.debitAccountId,
+          creditId: taxType.creditAccountId,
+          particulars: `${(lease as any).taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})`,
+          amount: taxAmt,
+          currencyId: p.currencyId ?? null,
+          type: "Real Estate Tax",
+          relatedId: String(lease.id),
+          status: "true",
+          createdAt: sql`CURRENT_TIMESTAMP`,
+          updatedAt: sql`CURRENT_TIMESTAMP`,
+        });
+        taxTxId = Number(taxRes.insertId);
+      }
+
+      const lines: Array<{ accountId: number; side: "DEBIT" | "CREDIT"; amount: number; description?: string }> = [
+        { accountId: p.debitAccountId, side: "DEBIT", amount, description: p.debitDescription },
+        { accountId: prep.revenueAccountId, side: "CREDIT", amount, description: p.note },
+      ];
+      if (taxType && taxAmt != null) {
+        lines.push(
+          { accountId: taxType.debitAccountId, side: "DEBIT", amount: taxAmt, description: `${(lease as any).taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})` },
+          { accountId: taxType.creditAccountId, side: "CREDIT", amount: taxAmt, description: `${(lease as any).taxName || "Taxe"} sur loyer` },
+        );
+      }
+      await this.ledger.post(
+        {
+          date: when,
+          reference: `RENT-${paymentId}`,
+          particulars: p.ledgerParticulars,
+          sourceModule: "rent",
+          relatedId: String(lease.id),
+          currencyId: p.currencyId ?? undefined,
+          idempotencyKey: `rent-payment:${paymentId}`,
+          lines,
+        },
+        orgId,
+      );
+    } catch (err) {
+      // Compensation : rien n'est poste au ledger, on rend la reservation et on neutralise (soft) les lignes ecrites.
+      try {
+        await p.release();
+        for (const id of [txId, taxTxId]) {
+          if (id) {
+            await this.db.update(transactions).set({ status: "false", updatedAt: sql`CURRENT_TIMESTAMP` })
+              .where(and(eq(transactions.id, id), eq(transactions.organizationId, orgId)));
+          }
+        }
+        if (paymentId) {
+          await this.db.update(realEstateRentPayments).set({ status: "voided", updatedAt: sql`CURRENT_TIMESTAMP` })
+            .where(and(eq(realEstateRentPayments.id, paymentId), eq(realEstateRentPayments.organizationId, orgId)));
+        }
+      } catch (compErr: any) {
+        this.logger.error(`${p.logLabel}: compensation echouee : ${compErr?.message ?? compErr}`);
+      }
+      throw err;
+    }
+    return paymentId!;
+  }
+
+  /** Suites d'un paiement par la caution : imputations (bail flagge), nextInvoiceDate, temps reel. */
+  private async afterDepositRentPayment(
+    lease: any,
+    orgId: number,
+    paymentId: number,
+    flagged: boolean,
+    mode: "auto" | "manual",
+    explicit: ExplicitAllocation[] | undefined,
+    userId: number | undefined,
+    applicationDate: string,
+    logLabel: string,
+  ): Promise<string | null> {
+    let warning: string | null = null;
+    if (flagged) {
+      warning = await this.allocateAfterPayment(lease.id, orgId, paymentId, mode, explicit, userId);
+    }
+    try {
+      await this.advanceLeaseInvoiceDateIfCovered(lease, orgId, applicationDate);
+    } catch (e: any) {
+      this.logger.warn(`${logLabel}: nextInvoiceDate non avance : ${e?.message ?? e}`);
+    }
+    await this.publishPaymentUpdate("created", paymentId, { propertyId: lease.propertyId, unitId: lease.unitId });
+    return warning;
+  }
+
+  /**
+   * Correction d'une caution DEJA restituee dont la retenue (deductionAmount) a ete creditee a tort
+   * en charge Maintenance alors qu'elle couvrait des loyers impayes (et/ou une facture a payer).
+   * - amount : contre-passation Maintenance vers revenu loyer, sous forme de paiement "deposit"
+   *   impute sur les echeances (meme chemin que applyDepositToRent, debit Maintenance au lieu de
+   *   Tenant Deposits, deja solde par la restitution).
+   * - payableAmount : debit Maintenance / credit passif "Factures a payer".
+   * Cumul reclasse stocke dans rent_applied_amount (jamais lu pour une caution restituee) :
+   * invariant amount = imputeAvantRestitution + returnedAmount + deductionAmount, donc
+   * reste reclassable = amount - returnedAmount - rentAppliedAmount (garde atomique SQL).
+   */
+  async reclassifyDepositRetention(leaseId: number, input: ReclassifyDepositRetentionDto, orgId: number, propertyScope: "all" | number[] = "all", userId?: number) {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    const [dep] = await this.db
+      .select()
+      .from(realEstateSecurityDeposits)
+      .where(and(
+        eq(realEstateSecurityDeposits.leaseId, leaseId),
+        eq(realEstateSecurityDeposits.organizationId, orgId),
+        eq(realEstateSecurityDeposits.status, "returned"),
+        eq(realEstateSecurityDeposits.isActive, 1),
+      ))
+      .orderBy(desc(realEstateSecurityDeposits.id))
+      .limit(1);
+    if (!dep) {
+      throw new BadRequestException({ code: "DEPOSIT_NOT_RETURNED", message: "Aucune caution restituee pour ce bail : utilisez l'imputation de caution." });
+    }
+    const ctx = await this.depositDuesContext(lease, dep, leaseId, orgId);
+    const { decimals } = ctx;
+    const deduction = roundMoney(Number((dep as any).deductionAmount) || 0, decimals);
+    if (!(deduction > 0)) {
+      throw new BadRequestException({ code: "NO_RETENTION", message: "Cette caution n'a pas de retenue a reclasser." });
+    }
+    const exact = (v: unknown, label: string) => {
+      const n = Number(v ?? 0);
+      if (!Number.isFinite(n) || n < 0) throw new BadRequestException(`${label} invalide.`);
+      const r = roundMoney(n, decimals);
+      if (Math.abs(n - r) > 1e-9) throw new BadRequestException(`${label} : ${decimals} decimales maximum.`);
+      return r;
+    };
+    const amount = exact(input.amount, "Montant impute sur les echeances");
+    const payable = exact(input.payableAmount, "Montant a payer");
+    const total = roundMoney(amount + payable, decimals);
+    if (!(total > 0)) throw new BadRequestException("Rien a reclasser : montant nul.");
+    const applicationDate = input.applicationDate ? String(input.applicationDate).slice(0, 10) : this.formatDateOnly(new Date());
+    const ref = lease.reference || lease.id;
+    const payableLabel = (input.payableLabel || "").trim() || `Facture a payer (retenue caution bail ${ref})`;
+
+    const amountHeld = roundMoney(Number(dep.amount) || 0, decimals);
+    const returnedAmt = roundMoney(Number((dep as any).returnedAmount) || 0, decimals);
+    const reclassified = roundMoney(ctx.rentApplied - (amountHeld - returnedAmt - deduction), decimals);
+    const remainingRetention = roundMoney(deduction - reclassified, decimals);
+    const summary = (extra: number) => ({
+      deductionAmount: deduction,
+      reclassified: roundMoney(reclassified + extra, decimals),
+      remainingRetention: roundMoney(remainingRetention - extra, decimals),
+    });
+
+    // Anti-rejeu : meme caution, meme montant, meme date, ecriture toute recente -> renvoyer l'existant.
+    if (amount > 0) {
+      const [recent] = await this.db
+        .select({ id: realEstateRentPayments.id })
+        .from(realEstateRentPayments)
+        .where(and(
+          eq(realEstateRentPayments.organizationId, orgId),
+          eq(realEstateRentPayments.leaseId, leaseId),
+          eq(realEstateRentPayments.securityDepositId, Number(dep.id)),
+          eq(realEstateRentPayments.status, "paid"),
+          eq(realEstateRentPayments.paymentDate, applicationDate),
+          eq(realEstateRentPayments.amount, this.money(amount)),
+          gte(realEstateRentPayments.createdAt, sql`(CURRENT_TIMESTAMP - INTERVAL 2 MINUTE)`),
+        ))
+        .limit(1);
+      if (recent) {
+        return { payment: await this.findPayment(Number(recent.id)), retention: summary(0), allocations: [], payable: null, warnings: [], replayed: true };
+      }
+    } else {
+      const [recent] = await this.db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(and(
+          eq(transactions.organizationId, orgId),
+          eq(transactions.relatedId, String(lease.id)),
+          eq(transactions.type, "OD - Deposit Retention Payable"),
+          eq(transactions.status, "true"),
+          sql`${transactions.amount} = ${this.money(payable)}`,
+          gte(transactions.createdAt, sql`(CURRENT_TIMESTAMP - INTERVAL 2 MINUTE)`),
+        ))
+        .limit(1);
+      if (recent) {
+        return { payment: null, retention: summary(0), allocations: [], payable: { transactionId: Number(recent.id), amount: payable, label: payableLabel }, warnings: [], replayed: true };
+      }
+    }
+
+    if (total > remainingRetention) {
+      throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: `Le montant depasse la retenue restant a reclasser (${remainingRetention}).` });
+    }
+
+    // La retenue doit bien avoir ete creditee en Maintenance (restitution legacy).
+    const maintenance = await this.getOrCreateExpenseSubAccount("Maintenance", orgId);
+    const [retTx] = await this.db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(
+        eq(transactions.organizationId, orgId),
+        eq(transactions.relatedId, String(lease.id)),
+        eq(transactions.type, "Security Deposit Return"),
+        eq(transactions.creditId, maintenance),
+        eq(transactions.status, "true"),
+      ))
+      .limit(1);
+    if (!retTx) {
+      throw new BadRequestException({ code: "RETENTION_NOT_IN_MAINTENANCE", message: "Aucune retenue creditee en Maintenance pour ce bail : rien a corriger." });
+    }
+
+    const plan = amount > 0
+      ? planDepositApplication({ dues: ctx.dues, available: remainingRetention, amount, mode: "auto", terminationDate: ctx.terminationDate, decimals })
+      : null;
+    const prep = amount > 0 ? await this.prepareDepositRentPosting(lease, amount, orgId) : null;
+    const payableAccount = payable > 0 ? await this.getOrCreateLiabilitySubAccount("Factures a payer", orgId) : null;
+
+    // Reservation atomique du cumul reclasse (409 si la retenue restante a change).
+    const reserved: any = await this.db
+      .update(realEstateSecurityDeposits)
+      .set({
+        rentAppliedAmount: sql`${realEstateSecurityDeposits.rentAppliedAmount} + ${this.money(total)}`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      })
+      .where(and(
+        eq(realEstateSecurityDeposits.id, Number(dep.id)),
+        eq(realEstateSecurityDeposits.organizationId, orgId),
+        eq(realEstateSecurityDeposits.status, "returned"),
+        eq(realEstateSecurityDeposits.isActive, 1),
+        sql`${realEstateSecurityDeposits.amount} - COALESCE(${realEstateSecurityDeposits.returnedAmount}, 0) - ${realEstateSecurityDeposits.rentAppliedAmount} >= ${this.money(total)}`,
+      ));
+    if (Number((Array.isArray(reserved) ? reserved[0] : reserved)?.affectedRows ?? 0) === 0) {
+      throw new ConflictException({ code: "DEPOSIT_CONFLICT", message: "La retenue restante a change : actualisez et recommencez." });
+    }
+
+    const logLabel = `reclassifyDepositRetention bail ${leaseId}`;
+    let paymentId: number | null = null;
+    if (amount > 0) {
+      paymentId = await this.writeDepositRentPayment({
+        lease,
+        orgId,
+        depositId: Number(dep.id),
+        currencyId: ctx.currencyId ?? null,
+        amount,
+        applicationDate,
+        prep: prep!,
+        debitAccountId: maintenance,
+        debitDescription: "Contre-passation retenue caution (Maintenance)",
+        txType: "OD - Deposit Retention Reclassified to Rent",
+        txParticulars: input.notes || `Retenue caution reclassee sur loyers impayes — bail ${ref}`,
+        ledgerParticulars: `Retenue caution reclassee sur loyers impayes — bail ${ref}`,
+        note: input.notes ? `Payé par la retenue sur caution — ${input.notes}` : "Payé par la retenue sur caution",
+        // Rien n'est encore ecrit pour la part a payer : on rend tout le cumul reserve.
+        release: () => this.releaseDepositReservation(Number(dep.id), orgId, total),
+        logLabel,
+      });
+    }
+
+    let payableTxId: number | null = null;
+    if (payable > 0) {
+      try {
+        const [txRes] = await this.db.insert(transactions).values({
+          organizationId: orgId,
+          date: new Date(applicationDate),
+          debitId: maintenance,
+          creditId: payableAccount!,
+          particulars: payableLabel,
+          amount: payable,
+          currencyId: ctx.currencyId ?? null,
+          type: "OD - Deposit Retention Payable",
+          relatedId: String(lease.id),
+          status: "true",
+          createdAt: sql`CURRENT_TIMESTAMP`,
+          updatedAt: sql`CURRENT_TIMESTAMP`,
+        });
+        payableTxId = Number(txRes.insertId);
+        await this.ledger.post(
+          {
+            date: new Date(applicationDate),
+            reference: `DEPOSIT-RECLASS-${dep.id}`,
+            particulars: `${payableLabel} — retenue caution bail ${ref}`,
+            sourceModule: "rent",
+            relatedId: String(lease.id),
+            currencyId: ctx.currencyId ?? undefined,
+            idempotencyKey: `deposit-retention-payable:${payableTxId}`,
+            lines: [
+              { accountId: maintenance, side: "DEBIT", amount: payable, description: "Contre-passation retenue caution (Maintenance)" },
+              { accountId: payableAccount!, side: "CREDIT", amount: payable, description: payableLabel },
+            ],
+          },
+          orgId,
+        );
+      } catch (err) {
+        try {
+          await this.releaseDepositReservation(Number(dep.id), orgId, payable);
+          if (payableTxId) {
+            await this.db.update(transactions).set({ status: "false", updatedAt: sql`CURRENT_TIMESTAMP` })
+              .where(and(eq(transactions.id, payableTxId), eq(transactions.organizationId, orgId)));
+          }
+        } catch (compErr: any) {
+          this.logger.error(`${logLabel}: compensation passif echouee : ${compErr?.message ?? compErr}`);
+        }
+        if (paymentId) this.logger.error(`${logLabel}: part loyers ecrite (paiement #${paymentId}) mais part a payer echouee.`);
+        throw err;
+      }
+    }
+
+    const warnings = [...(plan?.warnings ?? [])];
+    if (paymentId) {
+      const w = await this.afterDepositRentPayment(lease, orgId, paymentId, ctx.flagged, "auto", undefined, userId, applicationDate, logLabel);
+      if (w) warnings.push(w);
+    }
+    return {
+      payment: paymentId ? await this.findPayment(paymentId) : null,
+      retention: summary(total),
+      allocations: plan?.allocations ?? [],
+      payable: payableTxId ? { transactionId: payableTxId, amount: payable, label: payableLabel } : null,
+      warnings,
     };
   }
 

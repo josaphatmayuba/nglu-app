@@ -23,9 +23,10 @@ import {
   WeightUnitController,
 } from "./legacy-modules.controller";
 import { LegacyModulesService } from "./legacy-modules.service";
+import { PurchaseInvoicesModule } from "../purchase-invoices/purchase-invoices.module";
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, PurchaseInvoicesModule],
   controllers: [
     AnnouncementController,
     EmailConfigController,
