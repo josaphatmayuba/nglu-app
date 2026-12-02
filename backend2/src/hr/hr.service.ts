@@ -1011,15 +1011,19 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   private async payPayrollFromTreasury(id: number, current: Record<string, any>, paidBy: number | null | undefined, orgId: number | undefined, paymentMethod?: string | null) {
     const org = Number(orgId ?? current.organizationId ?? 1);
     const net = Number(current.netSalary);
-    if (!(net > 0)) throw new BadRequestException("Le net a payer doit etre strictement positif.");
-    const currencyId = Number(current.currencyId || 0) || Number((await this.resolveDefaultCurrency(org)) || 0);
-    if (!currencyId) throw new BadRequestException("La devise du bulletin est obligatoire pour le paiement.");
+    if (!Number.isFinite(net) || net < 0) throw new BadRequestException("Le net a payer du bulletin est invalide (negatif).");
+    // Net a 0 (ex. avances = salaire) : rien ne sort de caisse -> paye SANS ecriture, signale dans la reponse.
+    const zero = net === 0;
+    const currencyId = zero ? 0 : Number(current.currencyId || 0) || Number((await this.resolveDefaultCurrency(org)) || 0);
+    if (!zero && !currencyId) {
+      throw new BadRequestException(`Devise introuvable pour le bulletin #${id} : ni le bulletin ni les parametres de l organisation n ont de devise. Renseignez la devise du bulletin puis reessayez.`);
+    }
     const detected = treasuryMethodOf(paymentMethod);
     const method = detected ?? "cash";
-    const creditId = await this.treasury.resolve(org, "hr", method);
-    const expenseId = await this.resolveSalaryExpenseAccount(org);
-    const prior = await this.activePayrollPaymentEntry(org, id);
-    const key = prior ? null : await this.nextPayrollPaidKey(org, id);
+    const creditId = zero ? null : await this.treasury.resolve(org, "hr", method);
+    const expenseId = zero ? null : await this.resolveSalaryExpenseAccount(org);
+    const prior = zero ? null : await this.activePayrollPaymentEntry(org, id);
+    const key = zero || prior ? null : await this.nextPayrollPaidKey(org, id);
     const today = new Date().toISOString().slice(0, 10);
     let entryId: number | null = prior?.id ?? null;
     await this.db.transaction(async (tx) => {
@@ -1031,7 +1035,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, org), eq(hrPayrolls.status, "validated")));
       const affected = Array.isArray(upd) ? upd[0]?.affectedRows : upd?.affectedRows;
       if (affected === 0) throw new BadRequestException("Ce bulletin est deja paye.");
-      if (!key) return; // ecriture deja presente : pas de double comptage
+      if (!key) return; // net nul, ou ecriture deja presente (pas de double comptage)
       const res: any = await this.ledger.post(
         {
           date: today,
@@ -1042,8 +1046,8 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
           currencyId,
           idempotencyKey: key,
           lines: [
-            { accountId: expenseId, side: "DEBIT", amount: net, description: "Salary expense" },
-            { accountId: creditId, side: "CREDIT", amount: net, description: method === "cash" ? "Cash" : method === "bank" ? "Bank" : "Mobile Money" },
+            { accountId: expenseId!, side: "DEBIT", amount: net, description: "Salary expense" },
+            { accountId: creditId!, side: "CREDIT", amount: net, description: method === "cash" ? "Cash" : method === "bank" ? "Bank" : "Mobile Money" },
           ],
         },
         org,
@@ -1054,7 +1058,9 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const payroll = await this.findPayroll(id, org);
     return {
       ...(payroll as Record<string, any>),
-      payment: { entryId, treasuryAccountId: creditId, method, defaultedToCash: detected == null, alreadyPosted: !!prior },
+      payment: zero
+        ? { entryId: null, noEntry: true, reason: "Net a payer nul : aucune sortie de caisse, aucune ecriture." }
+        : { entryId, treasuryAccountId: creditId, method, defaultedToCash: detected == null, alreadyPosted: !!prior },
     };
   }
 

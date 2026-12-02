@@ -93,7 +93,7 @@ describe("HR markPayrollPaid sans fonds -> grand livre", () => {
     await dflt.svc.markPayrollPaid(7, 3, 2);
     expect(dflt.ledger.post.mock.calls[0][0].currencyId).toBe(16);
     const none = build({ payroll: { ...validated, currencyId: null }, defaultCurrency: null });
-    await expect(none.svc.markPayrollPaid(7, 3, 2)).rejects.toThrow(/devise/);
+    await expect(none.svc.markPayrollPaid(7, 3, 2)).rejects.toThrow(/Devise introuvable pour le bulletin #7/);
     expect(none.ledger.post).not.toHaveBeenCalled();
   });
 
@@ -105,10 +105,15 @@ describe("HR markPayrollPaid sans fonds -> grand livre", () => {
     expect((svc as any).resolveSalaryExpenseAccount).toHaveBeenCalledWith(5);
   });
 
-  it("net nul : 400 sans ecriture", async () => {
-    const { svc, ledger } = build({ payroll: { ...validated, netSalary: 0 } });
-    await expect(svc.markPayrollPaid(7, 3, 2)).rejects.toThrow(/net a payer/);
+  it("net nul : paye SANS ecriture, signale ; net negatif : 400", async () => {
+    const { svc, ledger, updateWhere, treasury } = build({ payroll: { ...validated, netSalary: 0, currencyId: null } });
+    const res: any = await svc.markPayrollPaid(7, 3, 2);
+    expect(updateWhere).toHaveBeenCalled();
     expect(ledger.post).not.toHaveBeenCalled();
+    expect(treasury.resolve).not.toHaveBeenCalled();
+    expect(res.payment).toEqual(expect.objectContaining({ noEntry: true, entryId: null }));
+    const neg = build({ payroll: { ...validated, netSalary: -1 } });
+    await expect(neg.svc.markPayrollPaid(7, 3, 2)).rejects.toThrow(/invalide/);
   });
 
   it("suppression d'un bulletin paye sans fonds : contre-passation (ledger.reverse), jamais de DELETE", async () => {

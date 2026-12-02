@@ -15,6 +15,8 @@ import { CurrentOrg } from "../auth/decorators/current-org.decorator";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { LegacyDto } from "./dto/legacy.dto";
 import { LegacyModulesService } from "./legacy-modules.service";
+import { PurchaseInvoicesService } from "../purchase-invoices/purchase-invoices.service";
+import { LegacySupplierPaymentDto } from "../purchase-invoices/dto/purchase-invoice.dto";
 
 const PUBLIC_LEGACY_RESOURCES = new Set(["slider-images"]);
 
@@ -80,7 +82,58 @@ export const AnnouncementController = controllerFor("announcement");
 export const EmailConfigController = controllerFor("email-config");
 export const EmailController = controllerFor("email");
 export const PaymentSaleInvoiceController = controllerFor("payment-sale-invoice");
-export const PaymentPurchaseInvoiceController = controllerFor("payment-purchase-invoice");
+/**
+ * payment-purchase-invoice : meme CRUD generique, SAUF la creation (chemin du CRM, supplierPaymentSlice)
+ * qui passe par PurchaseInvoicesService.createPaymentsFromLegacy : grand livre + tresorerie + reste du,
+ * une ecriture par element de paidAmount. Avant : simple insert, aucune ecriture ni MAJ du reste du.
+ */
+const PAYMENT_PURCHASE = "payment-purchase-invoice";
+@ApiTags(PAYMENT_PURCHASE)
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller(PAYMENT_PURCHASE)
+export class PaymentPurchaseInvoiceController {
+  constructor(
+    public readonly service: LegacyModulesService,
+    private readonly purchases: PurchaseInvoicesService,
+  ) {}
+
+  @Get()
+  list(@Query() query: Record<string, string>, @CurrentOrg() orgId: number) {
+    return this.service.list(PAYMENT_PURCHASE, query, orgId);
+  }
+
+  // Pas une ressource publique (cf. PUBLIC_LEGACY_RESOURCES) : JWT exige, comme avant.
+  @Get("public")
+  publicList(@Query() query: Record<string, string>) {
+    return this.service.list(PAYMENT_PURCHASE, { ...query, query: query.query ?? "all" }, 0);
+  }
+
+  @Get(":id")
+  findOne(@Param("id") id: string, @CurrentOrg() orgId: number) {
+    return this.service.findOne(PAYMENT_PURCHASE, id, orgId);
+  }
+
+  @Post()
+  create(@Body() body: LegacySupplierPaymentDto, @CurrentOrg() orgId: number) {
+    return this.purchases.createPaymentsFromLegacy(body, orgId);
+  }
+
+  @Put(":id")
+  update(@Param("id") id: string, @Body() body: LegacyDto, @CurrentOrg() orgId: number) {
+    return this.service.update(PAYMENT_PURCHASE, id, body, orgId);
+  }
+
+  @Patch(":id")
+  patch(@Param("id") id: string, @Body() body: LegacyDto, @CurrentOrg() orgId: number) {
+    return this.service.patch(PAYMENT_PURCHASE, id, body, orgId);
+  }
+
+  @Delete(":id")
+  delete(@Param("id") id: string, @CurrentOrg() orgId: number) {
+    return this.service.delete(PAYMENT_PURCHASE, id, orgId);
+  }
+}
 export const AdjustInventoryController = controllerFor("adjust-inventory");
 export const QuoteController = controllerFor("quote");
 export const PurchaseReorderInvoiceController = controllerFor("purchase-reorder-invoice");

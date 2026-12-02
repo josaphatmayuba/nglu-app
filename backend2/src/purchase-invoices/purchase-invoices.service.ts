@@ -1,10 +1,12 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
-import { and, asc, count, desc, eq, gte, lte, sql, sum } from "drizzle-orm";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { and, asc, count, desc, eq, gte, isNull, like, lte, or, sql, sum } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import {
   accounts,
   appSettings,
   currencies,
+  journalEntries,
+  ledgerPendingEntries,
   subAccounts,
   paymentPurchaseInvoices,
   products,
@@ -19,10 +21,11 @@ import { LedgerService, type LedgerLineInput } from "../ledger/ledger.service";
 import { TreasuryResolver, type TreasuryMethod } from "../ledger/treasury-resolver";
 import { treasuryMethodOf } from "../ledger/treasury-method";
 import { WorkflowService } from "../workflow/workflow.service";
-import { assertPaidWithinTotal, assertPaymentWithinDue, computePurchaseTotals, money, weightedAvgUnitPrice } from "../common/invoice-money.util";
+import { assertPaidWithinTotal, assertPaymentWithinDue, computePurchaseTotals, fromCents, money, toCents, weightedAvgUnitPrice } from "../common/invoice-money.util";
 import {
   CreatePaymentPurchaseInvoiceDto,
   CreatePurchaseInvoiceDto,
+  LegacySupplierPaymentDto,
 } from "./dto/purchase-invoice.dto";
 
 function generateInvoiceId(prefix: string, length = 13): string {
@@ -496,9 +499,12 @@ export class PurchaseInvoicesService {
       throw new NotFoundException("Purchase invoice not found.");
     }
 
-    assertPaymentWithinDue(input.amount, invoice.dueAmount ?? 0);
     const amount = money(input.amount);
     if (!(amount > 0)) throw new BadRequestException("Le montant du paiement doit etre strictement positif.");
+    assertPaymentWithinDue(amount, invoice.dueAmount ?? 0);
+    // Facture gatee non encore approuvee : son ecriture d'achat est en attente. Payer maintenant
+    // laisserait Accounts Payable debiteur -> refus explicite.
+    await this.assertNotPendingApproval(invoice.id, orgId);
 
     // Devise = devise de la facture (repli : devise par defaut de l'org, comme a la creation).
     let currencyId = invoice.currencyId ?? null;
@@ -515,6 +521,25 @@ export class PurchaseInvoicesService {
     // Paiement + ecriture legacy + MAJ facture + grand livre dans UNE transaction : si le grand livre
     // refuse (periode cloturee...), rien n'est enregistre. Idempotence : une ecriture par paiement.
     const paymentId = await this.db.transaction(async (tx) => {
+      // Concurrence : le reste du n'est decremente QUE s'il couvre encore le montant (meme transaction).
+      const upd: any = await tx
+        .update(purchaseInvoices)
+        .set({
+          paidAmount: sql`paidAmount + ${amount}`,
+          dueAmount: sql`dueAmount - ${amount}`,
+          updatedAt: sql`CURRENT_TIMESTAMP`,
+        })
+        .where(and(
+          eq(purchaseInvoices.id, input.purchaseInvoiceId),
+          eq(purchaseInvoices.organizationId, orgId),
+          eq(purchaseInvoices.status, "true"),
+          gte(purchaseInvoices.dueAmount, sql`CAST(${amount.toFixed(2)} AS DECIMAL(18,2))`),
+        ));
+      const affected = Array.isArray(upd) ? upd[0]?.affectedRows : upd?.affectedRows;
+      if (affected === 0) {
+        throw new ConflictException("Le reste du de la facture ne couvre plus ce montant (paiement concurrent ?). Rechargez la facture.");
+      }
+
       const [res] = await tx.insert(paymentPurchaseInvoices).values({
         organizationId: orgId,
         date: new Date(input.date),
@@ -541,15 +566,6 @@ export class PurchaseInvoicesService {
         createdAt: sql`CURRENT_TIMESTAMP`,
         updatedAt: sql`CURRENT_TIMESTAMP`,
       });
-
-      await tx
-        .update(purchaseInvoices)
-        .set({
-          paidAmount: sql`paidAmount + ${amount}`,
-          dueAmount: sql`dueAmount - ${amount}`,
-          updatedAt: sql`CURRENT_TIMESTAMP`,
-        })
-        .where(and(eq(purchaseInvoices.id, input.purchaseInvoiceId), eq(purchaseInvoices.organizationId, orgId)));
 
       await this.ledger.post(
         {
@@ -579,6 +595,80 @@ export class PurchaseInvoicesService {
     };
   }
 
+  /** 409 si l'ecriture d'achat de la facture attend encore l'approbation (ledger_pending_entries). */
+  private async assertNotPendingApproval(invoiceId: string, orgId: number) {
+    const [pending] = await this.db
+      .select({ id: ledgerPendingEntries.id })
+      .from(ledgerPendingEntries)
+      .where(and(
+        eq(ledgerPendingEntries.organizationId, orgId),
+        eq(ledgerPendingEntries.sourceModule, "purchase"),
+        eq(ledgerPendingEntries.relatedId, invoiceId),
+        eq(ledgerPendingEntries.status, "pending"),
+      ))
+      .limit(1);
+    if (pending) {
+      throw new ConflictException(`Facture ${invoiceId} en attente d'approbation : paiement impossible tant qu'elle n'est pas approuvee.`);
+    }
+  }
+
+  /**
+   * Chemin CRM historique : POST /payment-purchase-invoice { purchaseInvoiceNo, date, paidAmount: [{ amount, paymentType }] }.
+   * Delegue a createPayment : UNE ecriture (grand livre + legacy + reste du) par element de paidAmount,
+   * meme facture donc meme devise et meme org. Le total est controle contre le reste du AVANT le 1er paiement.
+   */
+  async createPaymentsFromLegacy(body: LegacySupplierPaymentDto, orgId: number) {
+    const invoiceId = String(body.purchaseInvoiceId ?? body.purchaseInvoiceNo ?? "").trim();
+    if (!invoiceId) throw new BadRequestException("purchaseInvoiceNo (ou purchaseInvoiceId) est obligatoire.");
+    const items = (Array.isArray(body.paidAmount) && body.paidAmount.length
+      ? body.paidAmount
+      : body.amount != null ? [{ amount: body.amount, paymentType: body.paymentType }] : []
+    ).filter((p) => money(p?.amount) > 0);
+    if (!items.length) throw new BadRequestException("Aucun montant de paiement strictement positif.");
+
+    const [invoice] = await this.db
+      .select({ id: purchaseInvoices.id, dueAmount: purchaseInvoices.dueAmount })
+      .from(purchaseInvoices)
+      .where(and(eq(purchaseInvoices.id, invoiceId), eq(purchaseInvoices.status, "true"), eq(purchaseInvoices.organizationId, orgId)))
+      .limit(1);
+    if (!invoice) throw new NotFoundException("Purchase invoice not found.");
+    const totalCents = items.reduce((s, p) => s + toCents(p.amount), 0);
+    assertPaymentWithinDue(fromCents(totalCents), invoice.dueAmount ?? 0);
+
+    const date = body.date ? new Date(body.date as any) : new Date();
+    if (Number.isNaN(date.getTime())) throw new BadRequestException("Date de paiement invalide.");
+    const payments = [];
+    for (const p of items) {
+      payments.push(await this.createPayment({
+        date: date.toISOString(),
+        amount: money(p.amount),
+        purchaseInvoiceId: invoiceId,
+        note: body.note,
+        paymentType: p.paymentType ?? undefined,
+        paymentMethod: body.paymentMethod,
+      }, orgId));
+    }
+    return { message: "Payment recorded successfully.", purchaseInvoiceId: invoiceId, payments };
+  }
+
+  /** Ecritures grand livre actives (ni contre-passees ni contre-passations) d'une facture : achat + paiements. */
+  private async activeInvoiceEntries(invoiceId: string, orgId: number) {
+    return this.db
+      .select({ id: journalEntries.id })
+      .from(journalEntries)
+      .where(and(
+        eq(journalEntries.organizationId, orgId),
+        or(
+          and(eq(journalEntries.sourceModule, "purchase"), eq(journalEntries.idempotencyKey, `purchase:${invoiceId}`)),
+          and(eq(journalEntries.sourceModule, "purchase_payment"), eq(journalEntries.relatedId, invoiceId), like(journalEntries.idempotencyKey, "purchase_payment:%")),
+        ),
+        eq(journalEntries.status, "posted"),
+        isNull(journalEntries.reversedById),
+        isNull(journalEntries.reversalOfId),
+      ))
+      .orderBy(desc(journalEntries.id));
+  }
+
   async updateStatus(id: string, status: string, orgId: number) {
     const rows = await this.db
       .select({ id: purchaseInvoices.id })
@@ -588,6 +678,14 @@ export class PurchaseInvoicesService {
 
     if (!rows.length) {
       throw new NotFoundException("Purchase invoice not found.");
+    }
+
+    // Suppression (soft delete) : contre-passation des ecritures purchase:<id> et purchase_payment:<paymentId>
+    // actives AVANT de marquer la facture (si le grand livre refuse, rien n'est supprime). Jamais de DELETE.
+    if (String(status) !== "true") {
+      for (const entry of await this.activeInvoiceEntries(id, orgId)) {
+        await this.ledger.reverse(Number(entry.id), `Suppression de la facture d'achat ${id}`, orgId);
+      }
     }
 
     await this.db
