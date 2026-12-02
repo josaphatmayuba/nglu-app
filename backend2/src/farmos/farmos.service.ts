@@ -2254,13 +2254,49 @@ export class FarmosService {
     return this.publishFarmosUpdate(kind, tables, action, entityId, orgId);
   }
 
-  private async findTransactionType(name: string) {
-    const [t] = await this.db
+  /**
+   * Type de transaction DE L ORG (isolation multi-tenant, migration 0176).
+   * Repli documente : si le type n existe que dans une autre org (modele historique "global" de l org 1),
+   * ses comptes debit/credit sont re-resolus PAR NOM dans l org courante (sous-comptes actifs) ; si l un
+   * des deux n existe pas dans l org -> null (pas de comptabilisation sur les comptes d une autre org).
+   * Org 1 : trouve son propre type a l etape 1, comportement inchange.
+   */
+  private async findTransactionType(name: string, orgId: number) {
+    const [own] = await this.db
+      .select()
+      .from(transactionTypes)
+      .where(and(eq(transactionTypes.name, name), eq(transactionTypes.isActive, true), eq(transactionTypes.organizationId, orgId)))
+      .orderBy(transactionTypes.id)
+      .limit(1);
+    if (own) return own;
+    const [tpl] = await this.db
       .select()
       .from(transactionTypes)
       .where(and(eq(transactionTypes.name, name), eq(transactionTypes.isActive, true)))
+      .orderBy(transactionTypes.organizationId, transactionTypes.id)
       .limit(1);
-    return t ?? null;
+    if (!tpl) return null;
+    const nameOf = async (id: number) => {
+      const [s] = await this.db.select({ name: subAccounts.name }).from(subAccounts).where(eq(subAccounts.id, id)).limit(1);
+      return s?.name ?? null;
+    };
+    const inOrg = async (subName: string | null) => {
+      if (!subName) return null;
+      const [s] = await this.db
+        .select({ id: subAccounts.id })
+        .from(subAccounts)
+        .where(and(eq(subAccounts.name, subName), eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true")))
+        .orderBy(subAccounts.id)
+        .limit(1);
+      return s ? Number(s.id) : null;
+    };
+    const debitAccountId = await inOrg(await nameOf(Number(tpl.debitAccountId)));
+    const creditAccountId = await inOrg(await nameOf(Number(tpl.creditAccountId)));
+    if (debitAccountId == null || creditAccountId == null) {
+      console.warn(`[FarmOS] type "${name}" absent de l'org ${orgId} et comptes non resolubles par nom : pas de comptabilisation.`);
+      return null;
+    }
+    return { ...tpl, organizationId: orgId, debitAccountId, creditAccountId };
   }
 
   // ─── Vaccinations & AI insights ─────────────────────────────────────────
@@ -4353,7 +4389,7 @@ export class FarmosService {
   private async syncSaleToTransaction(saleId: number, input: CreateSaleDto, orgId: number): Promise<number | null> {
     try {
       const txTypeName = this.resolveFarmosSaleTransactionType(input);
-      const type = await this.findTransactionType(txTypeName) ?? await this.findTransactionType("FarmOS Sale");
+      const type = await this.findTransactionType(txTypeName, orgId) ?? await this.findTransactionType("FarmOS Sale", orgId);
       if (!type) return null;
       const particulars = `Vente FarmOS · ${input.product_type ?? input.species ?? "produit"}${input.buyer ? ` · ${input.buyer}` : ""}`;
       const [res] = await this.db.insert(transactions).values({
@@ -4425,7 +4461,7 @@ export class FarmosService {
 
   private async syncExpenseToTransaction(expenseId: number, input: CreateExpenseDto, orgId: number): Promise<number | null> {
     try {
-      const type = await this.findTransactionType("FarmOS Expense");
+      const type = await this.findTransactionType("FarmOS Expense", orgId);
       if (!type) return null;
       const particulars = `Dépense FarmOS · ${input.category}${input.supplier ? ` · ${input.supplier}` : ""}${input.description ? ` · ${input.description}` : ""}`.slice(0, 250);
       const [res] = await this.db.insert(transactions).values({
@@ -4473,7 +4509,7 @@ export class FarmosService {
       .where(and(eq(farmosExpenses.id, expenseId), eq(farmosExpenses.organizationId, orgId)))
       .limit(1);
     if (!exp) throw new NotFoundException("Dépense introuvable.");
-    const type = await this.findTransactionType("FarmOS Expense");
+    const type = await this.findTransactionType("FarmOS Expense", orgId);
     if (!type) return null;
     const particulars = `Dépense FarmOS · ${exp.category}${exp.supplier ? ` · ${exp.supplier}` : ""}`.slice(0, 250);
     return this.ledger.post(

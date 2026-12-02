@@ -119,4 +119,14 @@ export class CreatePaymentPurchaseInvoiceDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @ApiPropertyOptional({ example: 1, description: "Sous-compte de tresorerie de l organisation (sinon paymentMethod, sinon Cash)." })
+  @IsOptional()
+  @IsInt()
+  paymentType?: number;
+
+  @ApiPropertyOptional({ example: "cash", description: "Moyen de paiement : cash | bank | mobile_money (defaut Cash)." })
+  @IsOptional()
+  @IsString()
+  paymentMethod?: string;
 }

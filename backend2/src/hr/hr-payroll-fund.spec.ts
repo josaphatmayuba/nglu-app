@@ -41,13 +41,12 @@ describe("HR paie payee par un fonds syndic", () => {
     expect(entry.idempotencyKey).toBe("payroll-fund:7");
   });
 
-  it("sans fonds : comportement inchange (aucun fonds, aucune ecriture, pas de transaction)", async () => {
-    const { svc, funds, ledger, db } = build({ payroll: { ...validated, fundId: null } });
+  it("sans fonds : aucun mouvement de fonds ; la sortie de caisse passe par payroll_paid (cf. hr-payroll-paid.spec)", async () => {
+    const { svc, funds } = build({ payroll: { ...validated, fundId: null } });
+    const viaTreasury = jest.spyOn(svc as any, "payPayrollFromTreasury").mockResolvedValue({});
     await svc.markPayrollPaid(7, 3, 1);
-    expect(db.update).toHaveBeenCalled();
-    expect(db.transaction).not.toHaveBeenCalled();
+    expect(viaTreasury).toHaveBeenCalledWith(7, expect.objectContaining({ fundId: null }), 3, 1, undefined);
     expect(funds.recordMovement).not.toHaveBeenCalled();
-    expect(ledger.post).not.toHaveBeenCalled();
   });
 
   it("solde insuffisant : 400 et aucune ecriture comptable", async () => {
