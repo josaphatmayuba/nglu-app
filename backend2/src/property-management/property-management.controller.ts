@@ -66,6 +66,7 @@ import {
   CollectDepositDto,
   ReturnDepositDto,
   ApplyDepositToRentDto,
+  ReclassifyDepositRetentionDto,
   CancelScheduledTerminationDto,
   TerminateLeaseDto,
   CreateTenantDto,
@@ -1232,6 +1233,19 @@ export class PropertyManagementController {
     @CurrentUserId() userId: number,
   ) {
     return this.propertyManagementService.applyDepositToRent(id, body, orgId, scope, userId);
+  }
+
+  @ApiOperation({ summary: "Corriger une retenue sur caution restituee creditee en Maintenance (loyers impayes + facture a payer)" })
+  @Permissions("update-propertyManagement")
+  @Post("leases/:id/deposit/reclassify-retention")
+  reclassifyDepositRetention(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: ReclassifyDepositRetentionDto,
+    @CurrentOrg() orgId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+    @CurrentUserId() userId: number,
+  ) {
+    return this.propertyManagementService.reclassifyDepositRetention(id, body, orgId, scope, userId);
   }
 
   @ApiOperation({ summary: "List rent payments" })
