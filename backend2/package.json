@@ -10,20 +10,20 @@
     "esbuild": "^0.28.1",
     "js-yaml": "^4.2.0",
     "@nestjs/cli": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "@jest/reporters": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "jest-config": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "jest-runtime": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "test-exclude": {
-      "glob": "^14.0.3",
-      "minimatch": "^11.0.3"
+      "glob": "^14.0.7",
+      "minimatch": "^11.0.10"
     }
   },
   "description": "Second NestJS backend for NgluERP progressive API migration.",
