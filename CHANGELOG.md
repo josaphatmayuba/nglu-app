@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(middleware, whatsapp-service): audit npm bloquant le deploy dev (v3.291.2).** Lockfiles seulement : http-proxy-middleware 2.0.11 → 2.0.12, ws 8.21.3 → 8.23.1. audit-ci vert.
 - **fix(backend2): audit npm bloquant le deploy prod (v3.291.1).** Mises a jour ciblees sans saut majeur : cross-spawn 7.1.2 (critique), engine.io 6.6.13, ws 8.23.1, socket.io-adapter 2.5.9, terser 5.51.4, overrides glob ^14.0.7 et minimatch ^11.0.10. audit-ci vert, tsc OK, jest 958/958.
 - **feat(domus): ecran Compte proprietaire et reglages de remise (v3.291.0).** `domus-app` : bouton Compte proprietaire par carte, soldes par devise (ouverture, loyers encaisses, maintenances gardees, deja remis, reste), remise bloquee au-dela du reste, annulation avec motif, reglages (moi-meme / mandat, soldes d ouverture par devise). Backend `owner-remittance` : PATCH remittance-settings, GET/PUT opening-balances, GET remittance-balance renvoie is_self_owned et mandate_start_date. Pas de migration.
 - **feat(domus): compte syndic commun (v3.290.0).** Domus : compte syndic commun (fonds multi-devises, mouvements, solde négatif bloqué), charges communes mensuelles, maintenance et salaires payés par le fonds (migrations 0344, 0346, 0347).
