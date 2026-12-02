@@ -41,17 +41,20 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
+    "@capacitor/cli": {
+      "tar": "^8.0.5"
+    },
     "xcode": {
       "uuid": "^11.1.1"
     },
     "rimraf": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "workbox-build": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.7"
     },
     "filelist": {
-      "minimatch": "^11.0.3"
+      "minimatch": "^11.0.10"
     }
   }
 }
