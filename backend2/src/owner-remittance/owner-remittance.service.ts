@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { PropertyManagementService } from "../property-management/property-management.service";
 import type { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
 
@@ -64,7 +65,14 @@ export class OwnerRemittanceService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly ledger: LedgerService,
+    // Sous-caisses par activite (route "domus:cash"). Optionnel : repli sur un resolveur local.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
 
   // ---------------------------------------------------------------- calcul
 
@@ -336,6 +344,9 @@ export class OwnerRemittanceService {
   // ---------------------------------------------------------------- comptabilite
 
   private async resolveTreasuryAccount(db: Db, orgId: number, method: "cash" | "bank" | "mobile_money"): Promise<number> {
+    // Sous-caisse Domus si une route "domus:cash" existe (especes seulement).
+    const routed = await this.treasury.findRoute(orgId, "domus", method, db);
+    if (routed != null) return routed;
     const name = PropertyManagementService.TREASURY_ACCOUNT_NAMES[method];
     const rows = await db
       .select({ id: subAccounts.id })

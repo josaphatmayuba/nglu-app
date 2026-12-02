@@ -74,7 +74,7 @@ function makeService(opts: {
               if (name === "journalEntries") return Promise.resolve(opts.journalEntryRow ? [opts.journalEntryRow] : []);
               return Promise.resolve([]);
             },
-            orderBy: () => Promise.resolve(expenseRow ? [expenseRow] : []),
+            orderBy: () => Object.assign(Promise.resolve(expenseRow ? [expenseRow] : []), { limit: () => Promise.resolve([]) }),
           }),
           leftJoin: () => terminal(),
         });

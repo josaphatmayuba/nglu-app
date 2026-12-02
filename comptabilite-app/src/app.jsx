@@ -460,7 +460,7 @@ function App() {
     grandlivre: <GrandLivre curFilter={curFilter} dateRange={dateRange} />,
     plan: <Plan accounts={fc.accounts} trialBalance={fc.trialBalance} incomeStatement={fc.incomeStatement} balanceSheet={fc.balanceSheet} canMutate={canMutate} onNew={() => setModal({ kind: "account" })} />,
     tiers: <Tiers accounts={fc.accounts} />,
-    tresorerie: <Tresorerie accounts={fc.accounts} />,
+    tresorerie: <Tresorerie canMutate={canMutate} />,
     change: <Change accounts={data.accounts} currencies={data.currencies} canMutate={canMutate} />,
     immo: <Immo accounts={fc.accounts} />,
     analytique: <Analytique />,
@@ -1703,38 +1703,281 @@ function ExchangeModal({ accounts, currencies, exchanges, busy, error, onSave, o
   );
 }
 
-/* ── Trésorerie ────────────────────────────────────────────────────────── */
-function Tresorerie({ accounts = [] }) {
-  const rows = accounts.filter(isTreasuryAccount);
-  const totalByCur = accBalByCur(rows);
-  const page = usePaginated(rows, 20, rows.length);
-  if (rows.length) {
-    return (
-      <>
-        <PageHead eyebrow="Caisse & banques" title="Trésorerie" />
-        <div className="g3" style={{ marginBottom: 18 }}>
-          <Mini label="Solde trésorerie (par devise)" value={<ByCur list={totalByCur} />} />
-          <Mini label="Comptes suivis" value={rows.length} />
-          <Mini label="Source" value="Ledger" tone="info" />
-        </div>
-        <div className="card pad table-card">
-          <div className="section-head"><h3 className="font-display">Soldes banque & caisse</h3><span className="tiny">Depuis le ledger</span></div>
-          <div className="tbl-scroll">
-            <table className="tbl num" style={{ minWidth: 560 }}>
-              <thead><tr><th>Compte</th><th>Type</th><th className="r">Débit</th><th className="r">Crédit</th><th className="r">Solde</th></tr></thead>
-              <tbody>{page.shown.map((a) => <tr key={`${a.id}-${a.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td>{accountType(a)}</td><td className="r pos">{mc(Number(a.totalDebit || 0), a)}</td><td className="r neg">{mc(Number(a.totalCredit || 0), a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
-            </table>
-          </div>
-          <ShowMore page={page} />
-        </div>
-      </>
-    );
+/* ── Trésorerie : caisse centrale / sous-caisses / banque & mobile money ───
+   Source : GET /ledger/treasury-accounts. Soldes PAR DEVISE (chaîne exacte du
+   serveur, jamais additionnés entre devises, jamais convertis ni arrondis). */
+const TREASURY_MODULES = [["domus", "Domus"], ["batipro", "BâtiPro"], ["farmos", "FarmOS"], ["hr", "RH"], ["kodatill", "KodaTill"]];
+const MODULE_LABEL = Object.fromEntries(TREASURY_MODULES);
+// Message lisible depuis « API 400 Bad Request - {"message":...} ».
+function apiMsg(err) {
+  const raw = String((err && err.message) || err || "");
+  const i = raw.indexOf("{");
+  if (i >= 0) {
+    try { const j = JSON.parse(raw.slice(i)); const m = Array.isArray(j.message) ? j.message.join(" ; ") : j.message; if (m) return String(m); } catch { /* texte brut */ }
   }
+  if (/API 403/.test(raw)) return "Action refusée : permission insuffisante.";
+  return raw.replace(/^API \d+ [^-]*- ?/, "") || "Erreur inattendue.";
+}
+const AMOUNT_RE = /^\d+([.,]\d{1,2})?$/;
+const toCents = (s) => { const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(s ?? "0").trim()); if (!m) return 0n; const c = BigInt(m[2]) * 100n + BigInt(((m[3] || "") + "00").slice(0, 2)); return m[1] ? -c : c; };
+const fromCents = (c) => { const neg = c < 0n; const a = neg ? -c : c; return `${neg ? "-" : ""}${a / 100n}.${String(a % 100n).padStart(2, "0")}`; };
+// Mise en forme sans arrondi : séparateur de milliers + 2 décimales exactes de la chaîne.
+function fmtExact(s) {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(s ?? "0").trim());
+  if (!m) return String(s ?? "0");
+  return `${m[1]}${m[2].replace(/\B(?=(\d{3})+(?!\d))/g, " ")},${((m[3] || "") + "00").slice(0, 2)}`;
+}
+const balCode = (b) => b.code || b.currencyCode || b.symbol || b.currencySymbol || "?";
+function BalLines({ list }) {
+  const rows = (list || []).filter((b) => b.currencyId == null
+    ? toCents(b.balance) !== 0n
+    : (toCents(b.balance) !== 0n || toCents(b.totalDebit) !== 0n || toCents(b.totalCredit) !== 0n));
+  if (!rows.length) return <span className="muted tiny">Aucun mouvement</span>;
+  return (
+    <div style={{ display: "grid", gap: 2 }}>
+      {rows.map((b, i) => (
+        <div key={`${b.currencyId ?? "x"}-${i}`} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 15 }}>
+          <span className="chip">{balCode(b)}</span>
+          <span className={`num ${toCents(b.balance) < 0n ? "neg" : "pos"}`} style={{ fontWeight: 600 }}>{fmtExact(b.balance)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+// Somme par devise (même devise seulement) pour les KPI.
+function sumByCur(accts) {
+  const m = new Map();
+  accts.forEach((a) => (a.balances || []).forEach((b) => {
+    const k = String(b.currencyId ?? balCode(b));
+    const cur = m.get(k) || { currencyId: b.currencyId, code: balCode(b), c: 0n };
+    cur.c += toCents(b.balance); m.set(k, cur);
+  }));
+  return [...m.values()].map((x) => ({ currencyId: x.currencyId, code: x.code, balance: fromCents(x.c), totalDebit: "0", totalCredit: "0" }));
+}
+const tfield = { display: "block", fontSize: 12.5, fontWeight: 600, color: "var(--ink-700)" };
+const tinp = { width: "100%", padding: "10px 9px", minHeight: 44, borderRadius: 6, border: "1px solid var(--border-1, #d8d5cc)", fontSize: 14, boxSizing: "border-box" };
+const tbtn = { minHeight: 44 };
+const TField = ({ label, children }) => <label style={tfield}>{label}<div style={{ marginTop: 4 }}>{children}</div></label>;
+
+function Tresorerie({ canMutate }) {
+  const [accts, setAccts] = React.useState(null);
+  const [loadErr, setLoadErr] = React.useState("");
+  const [curs, setCurs] = React.useState([]);
+  const [roots, setRoots] = React.useState([]);
+  const [moves, setMoves] = React.useState(null);
+  const [modal, setModal] = React.useState(null); // "contribution" | "transfer" | "sub"
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [warn, setWarn] = React.useState("");
+  const [q, setQ] = React.useState("");
+  const [cancelFor, setCancelFor] = React.useState(null);
+
+  const load = React.useCallback(() => {
+    setLoadErr("");
+    api.treasuryAccounts().then((r) => setAccts(Array.isArray(r) ? r : [])).catch((e) => { setAccts([]); setLoadErr(apiMsg(e)); });
+    Promise.all([api.ledgerEntries({ sourceModule: "treasury_transfer", limit: 50 }), api.ledgerEntries({ sourceModule: "treasury_contribution", limit: 50 })])
+      .then(([a, b]) => setMoves([...asArray(a, "entries"), ...asArray(b, "entries")].sort((x, y) => String(y.date).localeCompare(String(x.date)) || y.id - x.id)))
+      .catch(() => setMoves([]));
+  }, []);
+  React.useEffect(() => {
+    load();
+    api.currencies().then((r) => setCurs(asArray(r, "getAllCurrency"))).catch(() => setCurs([]));
+    api.mainAccounts().then((r) => setRoots(asArray(r, "getAllAccount"))).catch(() => setRoots([]));
+  }, [load]);
+
+  const list = (accts || []).filter((a) => !/[eé]cart de caisse/i.test(a.name));
+  const needle = q.trim().toLowerCase();
+  const match = (a) => !needle || a.name.toLowerCase().includes(needle) || (a.routes || []).some((r) => (MODULE_LABEL[r] || r).toLowerCase().includes(needle));
+  const central = list.filter((a) => a.kind === "cash_central" && match(a));
+  const subs = list.filter((a) => a.kind === "cash_sub" && match(a));
+  const banks = list.filter((a) => (a.kind === "bank" || a.kind === "mobile_money") && match(a));
+  const subCash = list.filter((a) => a.kind === "cash_sub");
+  const moveCur = (m) => m.currencyCode || m.currencySymbol || "";
+
+  async function run(fn, after) {
+    setBusy(true); setError("");
+    try { const res = await fn(); setWarn(res && res.warning ? res.warning : ""); if (after) after(res); load(); return true; }
+    catch (e) { setError(apiMsg(e)); return false; }
+    finally { setBusy(false); }
+  }
+  async function saveRoute(module, value) {
+    try { if (value === "") await api.clearTreasuryRoute(module); else await api.setTreasuryRoute(module, Number(value)); notify("Affectation enregistrée."); load(); }
+    catch (e) { notify(apiMsg(e)); }
+  }
+  const routeOf = (m) => (list.find((a) => (a.routes || []).includes(m)) || {}).id;
+  const open = (k) => { setError(""); setWarn(""); setModal(k); };
+  const noData = accts !== null && !list.length;
+
   return (
     <>
-      <PageHead eyebrow="Caisse & banques" title="Trésorerie" />
-      <EmptyState title="Aucun compte de trésorerie mouvementé" detail="Connecté au grand livre : les soldes banque/caisse s'afficheront dès qu'un sous-compte de trésorerie (Cash, Bank…) aura des écritures." icon="landmark" />
+      <PageHead eyebrow="Caisses & banques" title="Trésorerie" />
+      <div className="g3" style={{ marginBottom: 14 }}>
+        <Mini label="Caisse centrale (par devise)" value={<BalLines list={sumByCur(central)} />} />
+        <Mini label="Sous-caisses (par devise)" value={<BalLines list={sumByCur(subs)} />} />
+        <Mini label="Banque & Mobile Money (par devise)" value={<BalLines list={sumByCur(banks)} />} />
+      </div>
+      <div className="searchbar">
+        <input style={{ ...tinp, flex: "1 1 180px", maxWidth: 320 }} placeholder="Rechercher une caisse, une activité…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Rechercher" />
+        <button type="button" className="btn btn-accent grad-accent page-action" style={tbtn} disabled={!canMutate || !list.length} onClick={() => open("contribution")}><Icon name="plus" /> Apport</button>
+        <button type="button" className="btn btn-ghost page-action" style={tbtn} disabled={!canMutate || list.length < 2} onClick={() => open("transfer")}>Transfert</button>
+        <button type="button" className="btn btn-ghost page-action" style={tbtn} disabled={!canMutate} onClick={() => open("sub")}>Nouvelle sous-caisse</button>
+      </div>
+      <p className="tiny muted" style={{ margin: "0 0 12px" }}>« Dû aux propriétaires » : non affiché ici (le solde n'existe que par propriétaire dans Domus, aucun total global disponible).</p>
+      {warn && <div className="note" style={{ color: "var(--amber-700, #92400e)", marginBottom: 12 }}>Attention : {warn}</div>}
+      {loadErr && <div className="note" style={{ color: "var(--danger-600, #b4232a)", marginBottom: 12 }}>{loadErr} <button type="button" className="btn btn-ghost" style={tbtn} onClick={load}>Réessayer</button></div>}
+      {accts === null ? <div className="card pad muted">Chargement…</div>
+        : noData ? <EmptyState title="Aucun compte de trésorerie" detail="Les caisses, banques et mobile money de l'organisation s'afficheront ici." icon="landmark" />
+        : (
+          <>
+            <TreasuryBlock title="Caisse centrale" hint="Cash — caisse par défaut de toutes les activités" accts={central} empty="Aucune caisse centrale." />
+            <TreasuryBlock title="Sous-caisses" hint="Espèces par activité" accts={subs} empty="Aucune sous-caisse. Utilisez « Nouvelle sous-caisse »." showRoutes />
+            <TreasuryBlock title="Banque & Mobile Money" accts={banks} empty="Aucun compte bancaire ou mobile money." />
+            <div className="card pad" style={{ marginBottom: 16 }}>
+              <div className="section-head"><h3 className="font-display">Affectation des activités</h3><span className="tiny">Caisse qui reçoit les espèces de chaque activité</span></div>
+              <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))" }}>
+                {TREASURY_MODULES.map(([m, label]) => (
+                  <TField key={m} label={label}>
+                    <select style={tinp} disabled={!canMutate} value={routeOf(m) ? String(routeOf(m)) : ""} onChange={(e) => saveRoute(m, e.target.value)}>
+                      <option value="">Caisse centrale (par défaut)</option>
+                      {subCash.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    </select>
+                  </TField>
+                ))}
+              </div>
+            </div>
+            <div className="card pad table-card">
+              <div className="section-head"><h3 className="font-display">Apports & transferts</h3><span className="tiny">50 derniers de chaque type</span></div>
+              {moves === null ? <div className="muted">Chargement…</div> : !moves.length ? <div className="muted">Aucun apport ni transfert.</div> : (
+                <div style={{ display: "grid", gap: 8 }}>
+                  {moves.map((m) => {
+                    const rev = m.status === "reversed";
+                    return (
+                      <div key={`${m.sourceModule}-${m.id}`} style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--border-1, #eee)", opacity: rev ? 0.55 : 1 }}>
+                        <div style={{ minWidth: 0, flex: "1 1 200px" }}>
+                          <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{m.sourceModule === "treasury_contribution" ? "Apport" : "Transfert"} · {String(m.date || "").slice(0, 10)} {rev && <span className="chip">annulé</span>}</div>
+                          <div className="tiny muted" style={{ overflowWrap: "anywhere" }}>{m.particulars}</div>
+                        </div>
+                        <div className="num" style={{ fontWeight: 600 }}>{fmtExact(String(m.totalDebit ?? "0"))} <span className="chip">{moveCur(m)}</span></div>
+                        {canMutate && !rev && m.reversalOfId == null && <button type="button" className="btn btn-ghost" style={tbtn} onClick={() => { setError(""); setCancelFor(m); }}>Annuler</button>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      {modal === "contribution" && <TreasuryMoveModal kind="contribution" accts={list} curs={curs} busy={busy} error={error} onClose={() => setModal(null)}
+        onSave={(f) => run(() => api.treasuryContribution(f), () => { setModal(null); notify("Apport enregistré."); })} />}
+      {modal === "transfer" && <TreasuryMoveModal kind="transfer" accts={list} curs={curs} busy={busy} error={error} onClose={() => setModal(null)}
+        onSave={(f) => run(() => api.treasuryTransfer(f), (r) => { setModal(null); notify(r && r.idempotent ? "Transfert déjà enregistré." : "Transfert enregistré."); })} />}
+      {modal === "sub" && <SubCashModal roots={roots} busy={busy} error={error} onClose={() => setModal(null)}
+        onSave={(f) => run(() => api.createAccount(f), () => { setModal(null); notify("Sous-caisse créée."); })} />}
+      {cancelFor && <CancelMoveModal move={cancelFor} busy={busy} error={error} onClose={() => setCancelFor(null)}
+        onSave={(reason) => run(() => api.cancelTreasuryMove(cancelFor.id, reason), () => { setCancelFor(null); notify("Opération annulée."); })} />}
     </>
+  );
+}
+
+function TreasuryBlock({ title, hint, accts, empty, showRoutes }) {
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div className="section-head"><h3 className="font-display">{title}</h3>{hint && <span className="tiny">{hint}</span>}</div>
+      {!accts.length ? <div className="card pad muted">{empty}</div> : (
+        <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))" }}>
+          {accts.map((a) => (
+            <div key={a.id} className="card pad">
+              <div style={{ fontWeight: 700, marginBottom: 6, overflowWrap: "anywhere" }}>{a.name}</div>
+              <BalLines list={a.balances} />
+              {showRoutes && (
+                <div className="tiny muted" style={{ marginTop: 8 }}>
+                  Activités : {(a.routes || []).length ? a.routes.map((r) => MODULE_LABEL[r] || r).join(", ") : "aucune"}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TreasuryMoveModal({ kind, accts, curs, busy, error, onClose, onSave }) {
+  const isTransfer = kind === "transfer";
+  const idem = React.useRef((window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const [f, setF] = React.useState({ from: "", to: "", currencyId: "", amount: "", date: new Date().toISOString().slice(0, 10), description: "" });
+  const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
+  const amountOk = AMOUNT_RE.test(f.amount.trim()) && toCents(f.amount.trim().replace(",", ".")) > 0n;
+  const valid = amountOk && f.currencyId && f.date && f.to && (!isTransfer || (f.from && f.from !== f.to));
+  const opt = (a) => <option key={a.id} value={a.id}>{a.name}</option>;
+  function submit(e) {
+    e.preventDefault();
+    if (!valid || busy) return;
+    // Le DTO attend un nombre (IsNumber maxDecimalPlaces 2) ; la chaine est deja validee a 2 decimales par AMOUNT_RE.
+    const body = { toAccountId: Number(f.to), amount: Number(f.amount.trim().replace(",", ".")), currencyId: Number(f.currencyId), date: f.date, description: f.description.trim() || undefined, idempotencyKey: idem.current };
+    if (isTransfer) body.fromAccountId = Number(f.from);
+    onSave(body);
+  }
+  return (
+    <div className="modal-scrim" role="dialog" aria-modal="true">
+      <form className="modal-card" style={{ maxWidth: 520 }} onSubmit={submit}>
+        <div className="modal-head"><div><h2 className="font-display">{isTransfer ? "Transfert entre caisses" : "Apport en compte courant associé"}</h2><p>{isTransfer ? "Déplace de l'argent d'un compte de trésorerie à un autre, dans une même devise." : "Crédite le compte courant associé et alimente la caisse choisie."}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-body" style={{ display: "grid", gap: 12 }}>
+          {isTransfer && <TField label="Depuis"><select style={tinp} value={f.from} onChange={(e) => set("from", e.target.value)}><option value="">Choisir…</option>{accts.map(opt)}</select></TField>}
+          <TField label={isTransfer ? "Vers" : "Caisse / compte bénéficiaire"}><select style={tinp} value={f.to} onChange={(e) => set("to", e.target.value)}><option value="">Choisir…</option>{accts.filter((a) => !isTransfer || String(a.id) !== f.from).map(opt)}</select></TField>
+          <TField label="Devise"><select style={tinp} value={f.currencyId} onChange={(e) => set("currencyId", e.target.value)}><option value="">Choisir…</option>{curs.map((c) => { const id = c.currencyId ?? c.id; return <option key={id} value={id}>{cleanCurrencySymbol(c) || c.currencyName || c.currencyCode}</option>; })}</select></TField>
+          <TField label="Montant (2 décimales max)"><input style={tinp} inputMode="decimal" value={f.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0.00" />
+            {f.amount && !amountOk && <span className="tiny" style={{ color: "var(--danger-600, #b4232a)" }}>Montant positif avec 2 décimales maximum.</span>}</TField>
+          <TField label="Date"><input type="date" style={tinp} value={f.date} onChange={(e) => set("date", e.target.value)} /></TField>
+          <TField label="Description (optionnel)"><input style={tinp} maxLength={250} value={f.description} onChange={(e) => set("description", e.target.value)} /></TField>
+          {error && <div className="note" style={{ color: "var(--danger-600, #b4232a)" }}>{error}</div>}
+        </div>
+        <div className="modal-actions"><button type="button" className="btn btn-ghost" style={tbtn} onClick={onClose}>Fermer</button><button className="btn btn-accent grad-accent" style={tbtn} disabled={busy || !valid}>{busy ? "Enregistrement…" : isTransfer ? "Transférer" : "Enregistrer l'apport"}</button></div>
+      </form>
+    </div>
+  );
+}
+
+function SubCashModal({ roots, busy, error, onClose, onSave }) {
+  const asset = roots.find((r) => String(r.name || r.account || "").toLowerCase() === "asset");
+  const [name, setName] = React.useState("Caisse ");
+  const clean = name.trim();
+  const full = /^caisse\s+\S/i.test(clean) ? clean : (clean ? `Caisse ${clean.replace(/^caisse\s*/i, "")}`.trim() : "");
+  const valid = !!asset && /^caisse\s+\S/i.test(full);
+  function submit(e) { e.preventDefault(); if (valid && !busy) onSave({ name: full, accountId: Number(asset.id ?? asset.accountId) }); }
+  return (
+    <div className="modal-scrim" role="dialog" aria-modal="true">
+      <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={submit}>
+        <div className="modal-head"><div><h2 className="font-display">Nouvelle sous-caisse</h2><p>Le nom doit commencer par « Caisse » (ex. Caisse Domus).</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-body" style={{ display: "grid", gap: 12 }}>
+          <TField label="Nom"><input style={tinp} value={name} onChange={(e) => setName(e.target.value)} autoFocus /></TField>
+          {clean && <div className="tiny muted">Nom enregistré : <strong>{full}</strong></div>}
+          {!asset && <div className="note" style={{ color: "var(--danger-600, #b4232a)" }}>Compte racine « Asset » introuvable.</div>}
+          {error && <div className="note" style={{ color: "var(--danger-600, #b4232a)" }}>{error}</div>}
+        </div>
+        <div className="modal-actions"><button type="button" className="btn btn-ghost" style={tbtn} onClick={onClose}>Fermer</button><button className="btn btn-accent grad-accent" style={tbtn} disabled={busy || !valid}>{busy ? "Création…" : "Créer"}</button></div>
+      </form>
+    </div>
+  );
+}
+
+function CancelMoveModal({ move, busy, error, onClose, onSave }) {
+  const [reason, setReason] = React.useState("");
+  const [sure, setSure] = React.useState(false);
+  const valid = reason.trim().length > 0 && sure;
+  function submit(e) { e.preventDefault(); if (valid && !busy) onSave(reason.trim()); }
+  return (
+    <div className="modal-scrim" role="dialog" aria-modal="true">
+      <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={submit}>
+        <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{String(move.date || "").slice(0, 10)} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-body" style={{ display: "grid", gap: 12 }}>
+          <TField label="Motif (obligatoire)"><input style={tinp} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></TField>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 44, fontSize: 13 }}><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} style={{ width: 22, height: 22 }} /> Je confirme l'annulation (contre-passation comptable).</label>
+          {error && <div className="note" style={{ color: "var(--danger-600, #b4232a)" }}>{error}</div>}
+        </div>
+        <div className="modal-actions"><button type="button" className="btn btn-ghost" style={tbtn} onClick={onClose}>Fermer</button><button className="btn btn-accent grad-accent" style={tbtn} disabled={busy || !valid}>{busy ? "Annulation…" : "Annuler l'opération"}</button></div>
+      </form>
+    </div>
   );
 }
 

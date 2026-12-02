@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import {
   accountingPeriods,
@@ -226,6 +226,11 @@ export class LedgerService {
       exchangeRate?: number;
       idempotencyKey?: string;
       dimensions?: Pick<LedgerLineInput, "siteId" | "departmentId" | "projectId" | "activityId">;
+      /**
+       * Sous-caisses : remplace le COMPTE d'un role (le sens reste celui de la regle). Les comptes
+       * doivent appartenir a l'org (sinon 400). Absent = comportement historique.
+       */
+      accountOverrides?: Record<string, number>;
     },
     orgId: number,
     userId?: number,
@@ -249,6 +254,17 @@ export class LedgerService {
     if (!input.amountsByRole || typeof input.amountsByRole !== "object") {
       throw new BadRequestException("amountsByRole est requis (objet role -> montant).");
     }
+    const overrides = input.accountOverrides ?? {};
+    const overrideIds = Array.from(new Set(Object.values(overrides).map(Number)));
+    if (overrideIds.length) {
+      const owned = await this.db
+        .select({ id: subAccounts.id })
+        .from(subAccounts)
+        .where(and(eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true"), inArray(subAccounts.id, overrideIds)));
+      if (owned.length !== overrideIds.length) {
+        throw new BadRequestException("Compte de substitution inconnu pour cette organisation.");
+      }
+    }
     const lines: LedgerLineInput[] = [];
     for (const role of Object.keys(input.amountsByRole)) {
       const amount = input.amountsByRole[role];
@@ -260,7 +276,7 @@ export class LedgerService {
         );
       }
       lines.push({
-        accountId: rule.accountId,
+        accountId: overrides[role] != null ? Number(overrides[role]) : rule.accountId,
         side: rule.side as LedgerSide,
         amount,
         description: `${input.type}:${role}`,

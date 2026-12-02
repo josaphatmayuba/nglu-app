@@ -77,6 +77,15 @@ export const api = {
   createExchange: (body) => jsonFetch("/ledger/exchanges", { method: "POST", body: JSON.stringify(body) }),
   reverseExchange: (id, reason) => jsonFetch(`/ledger/exchanges/${id}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }),
 
+  // ── Trésorerie : caisse centrale, sous-caisses, apports, transferts, routes ──
+  treasuryAccounts: () => jsonFetch("/ledger/treasury-accounts"),
+  treasuryRoutes: () => jsonFetch("/ledger/treasury-routes"),
+  setTreasuryRoute: (module, accountId) => jsonFetch(`/ledger/treasury-routes/${encodeURIComponent(module)}`, { method: "PUT", body: JSON.stringify({ accountId }) }),
+  clearTreasuryRoute: (module) => jsonFetch(`/ledger/treasury-routes/${encodeURIComponent(module)}`, { method: "DELETE" }),
+  treasuryTransfer: (body) => jsonFetch("/ledger/treasury-transfer", { method: "POST", body: JSON.stringify(body) }),
+  treasuryContribution: (body) => jsonFetch("/ledger/treasury-contribution", { method: "POST", body: JSON.stringify(body) }),
+  cancelTreasuryMove: (id, reason) => jsonFetch(`/ledger/treasury-transfer/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
+
   // ── Projets / Bailleurs (analytique) ─────────────────────────────────
   projects: () => jsonFetch("/projects"),
   createProject: (body) => jsonFetch("/projects", { method: "POST", body: JSON.stringify(body) }),

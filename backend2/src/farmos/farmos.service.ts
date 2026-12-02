@@ -1,14 +1,15 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { env } from "../config/env";
 import { randomUUID } from "crypto";
 import { computeLotBenchmarks } from "./farmos-benchmarks";
 import { and, desc, eq, gte, inArray, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import { UsersService } from "../users/users.service";
-import { roles } from "../database/schema";
+import { roles, subAccounts } from "../database/schema";
 import { departments, designations, farmosAiInsights, farmosAnimalHealthObservations, farmosAnimalPhotos, farmosAnimals, farmosAnimalStatusHistory, farmosBatchAdjustments, farmosBoxes, farmosBuildings, farmosDocuments, farmosDiseases, farmosDiseaseMedicines, farmosExpenses, farmosFarms, farmosFeedForecasts, farmosLandFeatures, farmosLookups, farmosMedicines, farmosMortalityEvents, farmosPriceList, farmosProductionLogs, farmosReproductionEvents, farmosSales, farmosFieldNotes, farmosSavedReports, farmosSemenStraws, farmosSpeciesAssignments, farmosTasks, farmosTreatments, farmosVaccinations, farmosVaccines, farmosVetExams, farmosVetPrescriptions, farmosWeighings, farmosWorkLogs, farmosZones, suppliers, transactions, transactionTypes, users } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { WorkflowService } from "../workflow/workflow.service";
 import { RealtimeDataPublisher } from "../realtime/realtime-data-publisher.service";
 import { FarmosProfitabilityService } from "./farmos-profitability.service";
@@ -56,7 +57,29 @@ export class FarmosService {
     private readonly ledger: LedgerService,
     private readonly workflow: WorkflowService,
     private readonly profitability: FarmosProfitabilityService,
+    // Sous-caisses par activite (route "farmos:cash"). Optionnel : repli sur un resolveur local.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
+
+  /**
+   * Ligne de tresorerie d'une vente/depense : si une route "farmos:cash" existe pour l'org ET que le
+   * compte du type est la caisse centrale "Cash", on le remplace par la sous-caisse. Sinon inchange.
+   */
+  private async farmosTreasuryLine(orgId: number, accountId: number): Promise<number> {
+    const routed = await this.treasury.findRoute(orgId, "farmos", "cash");
+    if (routed == null) return accountId;
+    const [acc] = await this.db
+      .select({ name: subAccounts.name })
+      .from(subAccounts)
+      .where(eq(subAccounts.id, accountId))
+      .limit(1);
+    return acc?.name === "Cash" ? routed : accountId;
+  }
 
   private readonly logger = new Logger(FarmosService.name);
 
@@ -4355,7 +4378,7 @@ export class FarmosService {
           currencyId: input.currency_id ?? undefined,
           idempotencyKey: `farmos_sale:${saleId}`,
           lines: [
-            { accountId: type.debitAccountId, side: "DEBIT", amount: Number(input.total_amount), description: txTypeName },
+            { accountId: await this.farmosTreasuryLine(orgId, type.debitAccountId), side: "DEBIT", amount: Number(input.total_amount), description: txTypeName },
             { accountId: type.creditAccountId, side: "CREDIT", amount: Number(input.total_amount), description: txTypeName },
           ],
         },
@@ -4428,7 +4451,7 @@ export class FarmosService {
           idempotencyKey: `farmos_expense:${expenseId}`,
           lines: [
             { accountId: type.debitAccountId, side: "DEBIT", amount: Number(input.amount), description: "FarmOS Expense", projectId: input.project_id ?? undefined },
-            { accountId: type.creditAccountId, side: "CREDIT", amount: Number(input.amount), description: "FarmOS Expense" },
+            { accountId: await this.farmosTreasuryLine(orgId, type.creditAccountId), side: "CREDIT", amount: Number(input.amount), description: "FarmOS Expense" },
           ],
         },
         orgId,
@@ -4465,7 +4488,7 @@ export class FarmosService {
         skipApprovalGate: true,
         lines: [
           { accountId: type.debitAccountId, side: "DEBIT", amount: Number(exp.amount), description: "FarmOS Expense", projectId: exp.projectId ?? undefined },
-          { accountId: type.creditAccountId, side: "CREDIT", amount: Number(exp.amount), description: "FarmOS Expense" },
+          { accountId: await this.farmosTreasuryLine(orgId, type.creditAccountId), side: "CREDIT", amount: Number(exp.amount), description: "FarmOS Expense" },
         ],
       },
       orgId,

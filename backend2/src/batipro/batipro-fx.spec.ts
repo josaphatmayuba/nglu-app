@@ -101,6 +101,7 @@ function setupPayment(doc: any) {
   svc.getProject = jest.fn().mockResolvedValue({ id: 5, currencyId: USD, currencyCode: "USD" });
   svc.resolveAnalyticProjectId = jest.fn().mockResolvedValue(77);
   svc.publish = jest.fn().mockResolvedValue(undefined);
+  svc.treasuryResolver = { findRoute: jest.fn().mockResolvedValue(null) }; // pas de sous-caisse configuree
   return { svc, ledger, updates };
 }
 

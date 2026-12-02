@@ -49,6 +49,7 @@ import {
 import type { Database } from "../database/types";
 import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import { LedgerService } from "../ledger/ledger.service";
+import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { FundsService } from "../real-estate-funds/funds.service";
 import { WorkflowService } from "../workflow/workflow.service";
 import {
@@ -118,7 +119,39 @@ export class HrService {
     private readonly objectStorage: ObjectStorageService,
     // Fonds syndic (migration 0347) : paie payee par un fonds. Optionnel : sans fonds, comportement inchange.
     @Optional() private readonly funds?: FundsService,
+    // Sous-caisses par activite (route "hr:cash"). Optionnel : repli sur un resolveur local.
+    @Optional() private readonly treasuryResolver?: TreasuryResolver,
   ) {}
+
+  private _treasury?: TreasuryResolver;
+  private get treasury(): TreasuryResolver {
+    return this.treasuryResolver ?? (this._treasury ??= new TreasuryResolver(this.db));
+  }
+
+  /**
+   * Compte de tresorerie credite par une paie manuelle, de l'org (jamais un id en dur) :
+   * id explicite appartenant a l'org, sinon codes historiques 1=Cash / 2=Bank (defaut Bank),
+   * resolus par nom (Cash passe par la route "hr:cash" si elle existe).
+   */
+  private async resolveSalaryCreditAccount(orgId: number, requested?: number | null): Promise<{ id: number; isCash: boolean }> {
+    const cashId = await this.treasury.resolve(orgId, "hr", "cash"); // route "hr:cash" ou Cash central
+    const centralId = await this.treasury.resolveByName(orgId, "cash");
+    if (requested != null) {
+      const [own] = await this.db
+        .select({ id: subAccounts.id })
+        .from(subAccounts)
+        .where(and(eq(subAccounts.id, Number(requested)), eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true")))
+        .limit(1);
+      if (own) {
+        // L id 1 envoye par hr-app = Cash central de l org 1 : il passe par la route "hr:cash" si elle existe.
+        if (Number(own.id) === centralId || Number(own.id) === cashId) return { id: cashId, isCash: true };
+        return { id: Number(own.id), isCash: false };
+      }
+      if (Number(requested) === 1) return { id: cashId, isCash: true };
+      if (Number(requested) !== 2) throw new BadRequestException("Compte de paiement inconnu pour cette organisation.");
+    }
+    return { id: await this.treasury.resolve(orgId, "hr", "bank"), isCash: false };
+  }
 
   /** Approuve une paie ; comptabilise l'ecriture en attente a l'approbation finale. */
   async approveSalary(salaryHistoryId: number, comment: string | undefined, orgId = 1, userId?: number) {
@@ -428,13 +461,15 @@ export class HrService {
     const salaryHistoryId = Number((result as any).insertId);
 
     // Create accounting transaction: debit Salary expense, credit Cash or Bank
-    const creditAccountId = input.paymentAccountId ?? 2; // 2=Bank default, 1=Cash
-    const txType = creditAccountId === 1 ? "SAL - Payroll Cash" : "SAL - Payroll Journal";
+    const credit = await this.resolveSalaryCreditAccount(orgId, input.paymentAccountId);
+    const creditAccountId = credit.id;
+    const salaryExpenseId = await this.resolveSalaryExpenseAccount(orgId);
+    const txType = credit.isCash ? "SAL - Payroll Cash" : "SAL - Payroll Journal";
 
     await this.db.insert(transactions).values({
       organizationId: orgId,
       date: input.salaryStartDate ? new Date(input.salaryStartDate) : sql`CURRENT_TIMESTAMP` as any,
-      debitId: 10, // Salary expense sub-account
+      debitId: salaryExpenseId, // sous-compte Salary de l'org
       creditId: creditAccountId,
       particulars: input.salaryComment || `Salary payment${input.salaryStartDate ? ` — ${input.salaryStartDate}` : ""}`,
       amount: input.salary,
@@ -445,7 +480,7 @@ export class HrService {
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
 
-    // Ecriture moderne (dual-write) : debit charge salaire (10) / credit caisse ou banque.
+    // Ecriture moderne (dual-write) : debit charge salaire / credit caisse ou banque.
     await this.ledger.post(
       {
         date: input.salaryStartDate ? new Date(input.salaryStartDate) : undefined,
@@ -456,8 +491,8 @@ export class HrService {
         currencyId: currencyId ?? undefined,
         idempotencyKey: `salary:${salaryHistoryId}`,
         lines: [
-          { accountId: 10, side: "DEBIT", amount: Number(input.salary), description: "Salary expense" },
-          { accountId: creditAccountId, side: "CREDIT", amount: Number(input.salary), description: creditAccountId === 1 ? "Cash" : "Bank" },
+          { accountId: salaryExpenseId, side: "DEBIT", amount: Number(input.salary), description: "Salary expense" },
+          { accountId: creditAccountId, side: "CREDIT", amount: Number(input.salary), description: credit.isCash ? "Cash" : "Bank" },
         ],
       },
       orgId,
