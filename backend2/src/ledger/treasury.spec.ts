@@ -159,3 +159,93 @@ describe("TreasuryService", () => {
     expect(res.warning).toContain("-100.00");
   });
 });
+
+describe("TreasuryService routes (PUT/DELETE/GET treasury-routes)", () => {
+  const { MySqlDialect } = require("drizzle-orm/mysql-core");
+  const dialect = new MySqlDialect();
+  const acct = (id: number, name: string, root = "Asset") => ({ id, name, root });
+  const rows = [acct(1, "Cash"), acct(2, "Bank"), acct(3, "Mobile Money"), acct(7, "Caisse Domus"), acct(8, "Caisse BatiPro"), acct(20, "Ecart de caisse", "Revenue")];
+
+  // select() : 2 requetes par validation (comptes, routes existantes) ; insert/update simulent la contrainte unique (org,type,role).
+  function setup() {
+    const store = new Map<string, { accountId: number; isActive: number }>();
+    const queue: any[] = [];
+    const db: any = {
+      select: () => {
+        const res = queue.shift();
+        const chain: any = { then: (ok: any, ko: any) => Promise.resolve(res).then(ok, ko) };
+        for (const m of ["from", "innerJoin", "leftJoin", "where", "orderBy", "limit", "groupBy"]) chain[m] = () => chain;
+        return chain;
+      },
+      insert: () => ({
+        values: (v: any) => ({
+          onDuplicateKeyUpdate: ({ set }: any) => {
+            const cur = store.get(v.role);
+            if (cur) Object.assign(cur, set);
+            else store.set(v.role, { accountId: v.accountId, isActive: v.isActive });
+            return Promise.resolve();
+          },
+        }),
+      }),
+      update: () => ({
+        set: (patch: any) => ({
+          where: (cond: any) => {
+            const q = dialect.sqlToQuery(cond);
+            for (const p of q.params) if (store.has(p)) Object.assign(store.get(p)!, patch);
+            return Promise.resolve();
+          },
+        }),
+      }),
+    };
+    const svc = new TreasuryService(db, {} as any);
+    const prime = () => queue.push(rows, []);
+    return { svc, store, prime };
+  }
+
+  it("upsert neuf, puis reactivation apres delete (pas de doublon), 2 modules independants", async () => {
+    const { svc, store, prime } = setup();
+    prime();
+    await svc.setRoute("domus", 7, 1);
+    prime();
+    await svc.setRoute("batipro", 8, 1);
+    expect(store.get("domus:cash")).toEqual({ accountId: 7, isActive: 1 });
+    expect(store.get("batipro:cash")).toEqual({ accountId: 8, isActive: 1 });
+    await svc.clearRoute("domus", 1);
+    expect(store.get("domus:cash")!.isActive).toBe(0);
+    expect(store.get("batipro:cash")!.isActive).toBe(1); // autre module intact
+    prime();
+    await svc.setRoute("domus", 7, 1); // reactivation
+    expect(store.size).toBe(2);
+    expect(store.get("domus:cash")).toMatchObject({ accountId: 7, isActive: 1 });
+  });
+
+  it("module inconnu -> 400 ; Bank / Mobile Money / Ecart de caisse -> 400/404 ; compte autre org -> 404", async () => {
+    const { svc, prime } = setup();
+    await expect(svc.setRoute("compta", 7, 1)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.clearRoute("compta", 1)).rejects.toBeInstanceOf(BadRequestException);
+    prime();
+    await expect(svc.setRoute("domus", 2, 1)).rejects.toBeInstanceOf(BadRequestException);
+    prime();
+    await expect(svc.setRoute("domus", 3, 1)).rejects.toBeInstanceOf(BadRequestException);
+    prime();
+    await expect(svc.setRoute("domus", 20, 1)).rejects.toBeInstanceOf(NotFoundException);
+    prime();
+    await expect(svc.setRoute("domus", 999, 1)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("liste : modules, compte, actif/inactif", async () => {
+    const { svc } = setup();
+    (svc as any).db.select = () => {
+      const chain: any = { then: (ok: any) => Promise.resolve([
+        { role: "batipro:cash", accountId: 8, isActive: 1, accountName: "Caisse BatiPro" },
+        { role: "domus:cash", accountId: 7, isActive: 0, accountName: "Caisse Domus" },
+      ]).then(ok) };
+      for (const m of ["from", "leftJoin", "where", "orderBy"]) chain[m] = () => chain;
+      return chain;
+    };
+    expect(await svc.listRoutes(1)).toEqual([
+      { module: "batipro", role: "batipro:cash", accountId: 8, accountName: "Caisse BatiPro", isActive: true },
+      { module: "domus", role: "domus:cash", accountId: 7, accountName: "Caisse Domus", isActive: false },
+    ]);
+  });
+});

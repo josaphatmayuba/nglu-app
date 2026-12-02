@@ -1,10 +1,12 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
   Post,
+  Put,
   Query,
   UseGuards,
 } from "@nestjs/common";
@@ -22,6 +24,7 @@ import {
   CreatePeriodDto,
   PostByRulesDto,
   ReverseEntryDto,
+  SetTreasuryRouteDto,
   TreasuryContributionDto,
   TreasuryTransferDto,
 } from "./dto/ledger.dto";
@@ -263,6 +266,32 @@ export class LedgerController {
   @Get("treasury-accounts")
   treasuryAccounts(@CurrentOrg() orgId: number) {
     return this.treasury.listTreasuryAccounts(orgId);
+  }
+
+  @ApiOperation({ summary: "Routes de sous-caisse par module (actives et inactives)" })
+  @ApiOkResponse({ description: "Routes" })
+  @Permissions("readAll-transaction")
+  @Get("treasury-routes")
+  treasuryRoutes(@CurrentOrg() orgId: number) {
+    return this.treasury.listRoutes(orgId);
+  }
+
+  @ApiOperation({ summary: "Definit (upsert) la sous-caisse especes d'un module" })
+  @ApiOkResponse({ description: "Route enregistree" })
+  @ApiParam({ name: "module", type: String })
+  @Permissions("update-transaction")
+  @Put("treasury-routes/:module")
+  setTreasuryRoute(@Param("module") module: string, @Body() body: SetTreasuryRouteDto, @CurrentOrg() orgId: number) {
+    return this.treasury.setRoute(module, body.accountId, orgId);
+  }
+
+  @ApiOperation({ summary: "Desactive (soft) la sous-caisse d'un module" })
+  @ApiOkResponse({ description: "Route desactivee" })
+  @ApiParam({ name: "module", type: String })
+  @Permissions("update-transaction")
+  @Delete("treasury-routes/:module")
+  clearTreasuryRoute(@Param("module") module: string, @CurrentOrg() orgId: number) {
+    return this.treasury.clearRoute(module, orgId);
   }
 
   @ApiOperation({ summary: "Transfert entre deux comptes de tresorerie (une devise par operation)" })

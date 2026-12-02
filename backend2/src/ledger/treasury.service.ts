@@ -12,7 +12,7 @@ import {
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "./ledger.service";
-import { TREASURY_ACCOUNT_NAMES, TREASURY_ROUTE_TYPE } from "./treasury-resolver";
+import { TREASURY_ACCOUNT_NAMES, TREASURY_ROUTE_TYPE, treasuryRouteRole } from "./treasury-resolver";
 
 export const TREASURY_TRANSFER_MODULE = "treasury_transfer";
 export const TREASURY_CONTRIBUTION_MODULE = "treasury_contribution";
@@ -48,6 +48,9 @@ export function parseAmountToCents(amount: unknown): bigint {
   if (cents <= 0n) throw new BadRequestException("Le montant doit etre strictement positif.");
   return cents;
 }
+
+/** Modules pouvant avoir une sous-caisse (liste blanche des routes). */
+export const TREASURY_ROUTE_MODULES = ["domus", "batipro", "farmos", "hr", "kodatill"] as const;
 
 type Kind = "cash_central" | "cash_sub" | "bank" | "mobile_money";
 
@@ -97,6 +100,78 @@ export class TreasuryService {
       out.push({ id, name: r.name, kind, routes: routesByAccount.get(id) ?? [] });
     }
     return out;
+  }
+
+  private assertRouteModule(module: string) {
+    if (!(TREASURY_ROUTE_MODULES as readonly string[]).includes(module)) {
+      throw new BadRequestException(`Module inconnu "${module}" (attendu : ${TREASURY_ROUTE_MODULES.join(", ")}).`);
+    }
+  }
+
+  /** Routes de sous-caisse de l'org (actives ET inactives), avec le nom du compte. */
+  async listRoutes(orgId: number) {
+    const rows = await this.db
+      .select({
+        role: transactionTypeRules.role,
+        accountId: transactionTypeRules.accountId,
+        isActive: transactionTypeRules.isActive,
+        accountName: subAccounts.name,
+      })
+      .from(transactionTypeRules)
+      .leftJoin(subAccounts, and(eq(subAccounts.id, transactionTypeRules.accountId), eq(subAccounts.organizationId, orgId)))
+      .where(and(eq(transactionTypeRules.organizationId, orgId), eq(transactionTypeRules.type, TREASURY_ROUTE_TYPE)))
+      .orderBy(asc(transactionTypeRules.role));
+    return rows.map((r) => ({
+      module: String(r.role).replace(/:cash$/, ""),
+      role: r.role,
+      accountId: Number(r.accountId),
+      accountName: r.accountName ?? null,
+      isActive: Number(r.isActive) === 1,
+    }));
+  }
+
+  /**
+   * Upsert d'UNE route (module) : cree la ligne ou reactive/met a jour l'existante (contrainte unique
+   * org+type+role), sans toucher aux autres modules. Cible : caisse (Cash central ou sous-caisse) de l'org,
+   * jamais Bank / Mobile Money / Ecart de caisse.
+   */
+  async setRoute(module: string, accountId: number, orgId: number) {
+    this.assertRouteModule(module);
+    const target = (await this.treasuryAccountRows(orgId)).find((a) => a.id === Number(accountId));
+    if (!target) throw new NotFoundException("Compte de tresorerie introuvable pour cette organisation.");
+    if (target.kind === "bank" || target.kind === "mobile_money") {
+      throw new BadRequestException("Une route ne peut cibler qu'une caisse (especes), pas Bank ni Mobile Money.");
+    }
+    await this.db
+      .insert(transactionTypeRules)
+      .values({
+        organizationId: orgId,
+        type: TREASURY_ROUTE_TYPE,
+        role: treasuryRouteRole(module),
+        accountId: target.id,
+        side: "DEBIT",
+        formula: "amount",
+        sortOrder: 0,
+        isActive: 1,
+      })
+      .onDuplicateKeyUpdate({ set: { accountId: target.id, side: "DEBIT", isActive: 1 } });
+    return { module, role: treasuryRouteRole(module), accountId: target.id, accountName: target.name, isActive: true };
+  }
+
+  /** Desactive (soft) la route d'un module ; les autres modules ne sont pas touches. */
+  async clearRoute(module: string, orgId: number) {
+    this.assertRouteModule(module);
+    await this.db
+      .update(transactionTypeRules)
+      .set({ isActive: 0 })
+      .where(
+        and(
+          eq(transactionTypeRules.organizationId, orgId),
+          eq(transactionTypeRules.type, TREASURY_ROUTE_TYPE),
+          eq(transactionTypeRules.role, treasuryRouteRole(module)),
+        ),
+      );
+    return { module, isActive: false };
   }
 
   /** true si l'id est un compte de tresorerie de l'org. */

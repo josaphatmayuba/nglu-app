@@ -263,6 +263,12 @@ export class PostByRulesDto {
   idempotencyKey?: string;
 }
 
+export class SetTreasuryRouteDto {
+  @ApiProperty({ description: "Sous-compte de caisse (especes) de l'organisation" })
+  @IsInt()
+  accountId!: number;
+}
+
 export class TreasuryTransferDto {
   @ApiProperty() @IsInt() fromAccountId!: number;
   @ApiProperty() @IsInt() toAccountId!: number;
