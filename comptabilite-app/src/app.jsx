@@ -1729,7 +1729,9 @@ function fmtExact(s) {
 }
 const balCode = (b) => b.code || b.currencyCode || b.symbol || b.currencySymbol || "?";
 function BalLines({ list }) {
-  const rows = (list || []).filter((b) => toCents(b.balance) !== 0n || toCents(b.totalDebit) !== 0n || toCents(b.totalCredit) !== 0n);
+  const rows = (list || []).filter((b) => b.currencyId == null
+    ? toCents(b.balance) !== 0n
+    : (toCents(b.balance) !== 0n || toCents(b.totalDebit) !== 0n || toCents(b.totalCredit) !== 0n));
   if (!rows.length) return <span className="muted tiny">Aucun mouvement</span>;
   return (
     <div style={{ display: "grid", gap: 2 }}>
@@ -1911,14 +1913,15 @@ function TreasuryMoveModal({ kind, accts, curs, busy, error, onClose, onSave }) 
   function submit(e) {
     e.preventDefault();
     if (!valid || busy) return;
-    const body = { toAccountId: Number(f.to), amount: f.amount.trim().replace(",", "."), currencyId: Number(f.currencyId), date: f.date, description: f.description.trim() || undefined, idempotencyKey: idem.current };
+    // Le DTO attend un nombre (IsNumber maxDecimalPlaces 2) ; la chaine est deja validee a 2 decimales par AMOUNT_RE.
+    const body = { toAccountId: Number(f.to), amount: Number(f.amount.trim().replace(",", ".")), currencyId: Number(f.currencyId), date: f.date, description: f.description.trim() || undefined, idempotencyKey: idem.current };
     if (isTransfer) body.fromAccountId = Number(f.from);
     onSave(body);
   }
   return (
     <div className="modal-scrim" role="dialog" aria-modal="true">
       <form className="modal-card" style={{ maxWidth: 520 }} onSubmit={submit}>
-        <div className="modal-head"><div><h2 className="font-display">{isTransfer ? "Transfert entre caisses" : "Apport en compte courant associé"}</h2><p>{isTransfer ? "Déplace de l'argent d'un compte de trésorerie à un autre, dans une même devise." : "Crédite le compte courant associé et alimente la caisse choisie."}</p></div><button type="button" className="icon-btn" aria-label="Fermer" onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-head"><div><h2 className="font-display">{isTransfer ? "Transfert entre caisses" : "Apport en compte courant associé"}</h2><p>{isTransfer ? "Déplace de l'argent d'un compte de trésorerie à un autre, dans une même devise." : "Crédite le compte courant associé et alimente la caisse choisie."}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ display: "grid", gap: 12 }}>
           {isTransfer && <TField label="Depuis"><select style={tinp} value={f.from} onChange={(e) => set("from", e.target.value)}><option value="">Choisir…</option>{accts.map(opt)}</select></TField>}
           <TField label={isTransfer ? "Vers" : "Caisse / compte bénéficiaire"}><select style={tinp} value={f.to} onChange={(e) => set("to", e.target.value)}><option value="">Choisir…</option>{accts.filter((a) => !isTransfer || String(a.id) !== f.from).map(opt)}</select></TField>
@@ -1945,7 +1948,7 @@ function SubCashModal({ roots, busy, error, onClose, onSave }) {
   return (
     <div className="modal-scrim" role="dialog" aria-modal="true">
       <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={submit}>
-        <div className="modal-head"><div><h2 className="font-display">Nouvelle sous-caisse</h2><p>Le nom doit commencer par « Caisse » (ex. Caisse Domus).</p></div><button type="button" className="icon-btn" aria-label="Fermer" onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-head"><div><h2 className="font-display">Nouvelle sous-caisse</h2><p>Le nom doit commencer par « Caisse » (ex. Caisse Domus).</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ display: "grid", gap: 12 }}>
           <TField label="Nom"><input style={tinp} value={name} onChange={(e) => setName(e.target.value)} autoFocus /></TField>
           {clean && <div className="tiny muted">Nom enregistré : <strong>{full}</strong></div>}
@@ -1966,7 +1969,7 @@ function CancelMoveModal({ move, busy, error, onClose, onSave }) {
   return (
     <div className="modal-scrim" role="dialog" aria-modal="true">
       <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={submit}>
-        <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{String(move.date || "").slice(0, 10)} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{String(move.date || "").slice(0, 10)} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ display: "grid", gap: 12 }}>
           <TField label="Motif (obligatoire)"><input style={tinp} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></TField>
           <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 44, fontSize: 13 }}><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} style={{ width: 22, height: 22 }} /> Je confirme l'annulation (contre-passation comptable).</label>
