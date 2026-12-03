@@ -812,6 +812,11 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
   const [date, setDate] = useState(todayISO());
   const [deduction, setDeduction] = useState("0");
   const [reason, setReason] = useState("");
+  const [rentOverride, setRentOverride] = useState(""); // vide = automatique (impayés d'abord)
+  const [payable, setPayable] = useState("");
+  const [payableLabel, setPayableLabel] = useState("");
+  const [split, setSplit] = useState(null);
+  const [splitErr, setSplitErr] = useState("");
   const [notes, setNotes] = useState("");
   const [proofFile, setProofFile] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -835,6 +840,24 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
   const figures = depositFigures({ amount: held, rentApplied, deduction: Number(deduction) || 0 });
   const dedNum = figures.deduction;
   const refund = figures.refund;
+  const splitBody = () => ({
+    returnDate: date, deductionAmount: dedNum,
+    ...(rentOverride !== "" ? { rentAmount: Number(rentOverride) || 0 } : {}),
+    ...(Number(payable) > 0 ? { payableAmount: Number(payable) } : {}),
+  });
+
+  // Répartition de la retenue (aperçu serveur, lecture seule) : l'API fait foi.
+  useEffect(() => {
+    if (mode !== "return") return undefined;
+    let alive = true;
+    const timer = setTimeout(() => {
+      api.depositReturnPreview(lease.id, splitBody())
+        .then((r) => { if (alive) { setSplit(r); setSplitErr(""); } })
+        .catch((e) => { if (alive) { setSplit(null); setSplitErr(e.message || String(e)); } });
+    }, 300);
+    return () => { alive = false; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, lease?.id, dedNum, rentOverride, payable, date]);
 
   const submit = async () => {
     if (busy) return;
@@ -848,11 +871,13 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
         }, proofFile);
         onDone(`Caution de ${fmtWithCurrency(Number(amount), symbol)} encaissée`);
       } else {
-        await api.returnDeposit(lease.id, {
+        const res = await api.returnDeposit(lease.id, {
           returnDate: date, deductionAmount: dedNum, deductionReason: reason || null,
           returnMethod: method, notes: notes || null,
+          ...(rentOverride !== "" ? { rentAmount: Number(rentOverride) || 0 } : {}),
+          ...(Number(payable) > 0 ? { payableAmount: Number(payable), payableLabel: payableLabel || null } : {}),
         }, proofFile);
-        onDone(`Caution restituée (${fmtWithCurrency(refund, symbol)})`);
+        onDone(`Caution restituée (${fmtWithCurrency(res?.split?.returnedAmount ?? refund, symbol)})`);
       }
     } catch (e) {
       setErr(e.message || String(e));
@@ -929,7 +954,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
                 />
               )}
               <div className="domus-property-form-grid">
-                <label className="immo-field"><span>Retenue (dégâts){symbol ? ` (${symbol})` : ""}</span>
+                <label className="immo-field"><span>Retenue totale{symbol ? ` (${symbol})` : ""}</span>
                   <input type="number" min="0" max={figures.available} step="0.01" value={deduction} onChange={(e) => setDeduction(e.target.value)} /></label>
                 <label className="immo-field"><span>Date de restitution</span>
                   <input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
@@ -941,10 +966,32 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
                   {DEPOSIT_METHODS.filter(([k]) => k !== "mpesa").map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                 </select></label>
               {dedNum > 0 && (
-                <div className="immo-pay-row" style={{ marginTop: 8 }}><span>Retenue</span><strong>− {fmtWithCurrency(dedNum, symbol)}</strong></div>
+                <>
+                  {split && split.totalUnpaid > 0 && (
+                    <label className="immo-field"><span>Imputé sur loyers impayés{symbol ? ` (${symbol})` : ""} — impayés : {fmtWithCurrency(split.totalUnpaid, symbol)}</span>
+                      <input type="number" min="0" step="0.01" style={{ minHeight: 44 }} value={rentOverride}
+                        placeholder={String(split.rentAmount)} onChange={(e) => setRentOverride(e.target.value)} /></label>
+                  )}
+                  <div className="domus-property-form-grid">
+                    <label className="immo-field"><span>À payer plus tard{symbol ? ` (${symbol})` : ""}</span>
+                      <input type="number" min="0" step="0.01" style={{ minHeight: 44 }} value={payable} onChange={(e) => setPayable(e.target.value)} placeholder="0" /></label>
+                    <label className="immo-field"><span>Libellé (facture…)</span>
+                      <input style={{ minHeight: 44 }} value={payableLabel} onChange={(e) => setPayableLabel(e.target.value)} placeholder="Facture électricité" disabled={!(Number(payable) > 0)} /></label>
+                  </div>
+                </>
               )}
+              <div className="domus-deposit-split">
+                {dedNum > 0 && split && (
+                  <>
+                    <div className="immo-pay-row"><span>Impayés imputés</span><strong>− {fmtWithCurrency(split.rentAmount, symbol)}</strong></div>
+                    {split.payableAmount > 0 && <div className="immo-pay-row"><span>À payer{payableLabel ? ` (${payableLabel})` : ""}</span><strong>− {fmtWithCurrency(split.payableAmount, symbol)}</strong></div>}
+                    <div className="immo-pay-row"><span>Dégâts (maintenance)</span><strong>− {fmtWithCurrency(split.damagesAmount, symbol)}</strong></div>
+                  </>
+                )}
+                {splitErr && <div className="api-error">{splitErr}</div>}
+              </div>
               <div className="immo-pay-row" style={{ marginTop: 8 }}>
-                <span>Montant restitué</span><strong style={{ color: "#16a34a" }}>{fmtWithCurrency(refund, symbol)}</strong>
+                <span>Montant restitué</span><strong style={{ color: "#16a34a" }}>{fmtWithCurrency(split ? split.returnedAmount : refund, symbol)}</strong>
               </div>
               <label className="immo-field"><span>Preuve / reçu signé (optionnel)</span>
                 <input
@@ -971,7 +1018,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
 
         <div className="modal-foot">
           <button className="immo-btn" onClick={onClose} disabled={busy}>Annuler</button>
-          <button className="immo-btn primary" onClick={submit} disabled={busy || (mode === "collect" && !(Number(amount) > 0))}>
+          <button className="immo-btn primary" onClick={submit} disabled={busy || (mode === "collect" && !(Number(amount) > 0)) || (mode === "return" && !!splitErr)} style={{ minHeight: 44 }}>
             {busy ? "…" : <><Check size={16} /> {mode === "collect" ? "Encaisser" : "Restituer"}</>}
           </button>
         </div>

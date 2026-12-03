@@ -169,7 +169,7 @@ describe("voidPayment d'un paiement par la caution", () => {
 describe("returnDeposit avec imputation", () => {
   it("1000 detenus, 600 imputes, 100 de retenue -> 300 rendus", async () => {
     const { svc, rec } = makeSvc({ queue: [[{ ...DEP, rentAppliedAmount: "600.00" }]] });
-    await svc.returnDeposit(9, { returnDate: "2027-05-01", deductionAmount: 100, returnMethod: "bank" }, 1);
+    await svc.returnDeposit(9, { returnDate: "2027-05-01", deductionAmount: 100, rentAmount: 0, returnMethod: "bank" }, 1);
     expect(rec.inserts.map((i) => i.amount)).toEqual([300, 100]);
     expect(rec.sets[0]).toMatchObject({ status: "returned", returnedAmount: "300" });
   });
@@ -184,5 +184,92 @@ describe("returnDeposit avec imputation", () => {
     const { svc } = makeSvc({ queue: [[DEP]] });
     await expect(svc.returnDeposit(9, { returnDate: "2027-05-01" }, 1, undefined, undefined, [999])).rejects.toBeInstanceOf(NotFoundException);
     await expect(svc.collectDeposit(9, { amount: 1, paymentDate: "2027-05-01" }, 1, undefined, undefined, [999])).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe("returnDeposit : repartition de la retenue (bug 102)", () => {
+  const ret = (svc: any, body: any = {}) => svc.returnDeposit(9, { returnDate: "2027-05-01", returnMethod: "bank", ...body }, 1, undefined, undefined, "all", 3);
+  const MAINT = 800;
+  const PAYABLE = 900;
+  const withAccounts = (svc: any) => {
+    svc.getOrCreateLiabilitySubAccount = jest.fn(async (name: string) => (name === "Factures a payer" ? PAYABLE : TD));
+    return svc;
+  };
+  const balanced = (lines: any[]) => {
+    const sum = (side: string) => lines.filter((l) => l.side === side).reduce((a, l) => a + l.amount, 0);
+    return sum("DEBIT") === sum("CREDIT");
+  };
+
+  it("retenue 100 avec 200 impayes : imputee sur loyers (pas de Maintenance), 900 rendus", async () => {
+    const { svc, rec } = makeSvc();
+    withAccounts(svc);
+    const res = await ret(svc, { deductionAmount: 100, deductionReason: "degats" });
+    const [rentPost, retPost] = svc.ledger.post.mock.calls.map((c: any) => c[0]);
+    expect(rentPost.reference).toBe("RENT-101");
+    expect(rentPost.lines).toEqual([
+      expect.objectContaining({ accountId: TD, side: "DEBIT", amount: 100 }),
+      expect.objectContaining({ accountId: REVENUE, side: "CREDIT", amount: 100 }),
+    ]);
+    expect(retPost.reference).toBe("DEPOSIT-RET-5");
+    expect(retPost.lines.some((l: any) => l.accountId === MAINT)).toBe(false);
+    expect(retPost.lines.find((l: any) => l.side === "CREDIT").amount).toBe(900);
+    expect(balanced(retPost.lines)).toBe(true);
+    expect(rec.inserts.find((i) => i.method === "deposit")).toMatchObject({ securityDepositId: 5, status: "paid", amount: "100" });
+    expect(rec.sets.find((x) => x.status === "returned")).toMatchObject({ returnedAmount: "900", deductionAmount: null });
+    expect(res.split).toMatchObject({ rentAmount: 100, payableAmount: 0, damagesAmount: 0, returnedAmount: 900 });
+  });
+
+  it("retenue 300 > impayes 200 : 200 loyers (bail a 0 du) + 100 degats en Maintenance", async () => {
+    const { svc } = makeSvc();
+    withAccounts(svc);
+    const res = await ret(svc, { deductionAmount: 300 });
+    const retPost = svc.ledger.post.mock.calls[1][0];
+    expect(svc.ledger.post.mock.calls[0][0].lines[0].amount).toBe(200);
+    expect(retPost.lines.filter((l: any) => l.accountId === MAINT)).toEqual([expect.objectContaining({ side: "CREDIT", amount: 100 })]);
+    expect(balanced(retPost.lines)).toBe(true);
+    expect(res.split).toMatchObject({ rentAmount: 200, damagesAmount: 100, returnedAmount: 700 });
+  });
+
+  it("part a payer : passif Factures a payer, pas de Maintenance", async () => {
+    const { svc, rec } = makeSvc();
+    withAccounts(svc);
+    const res = await ret(svc, { deductionAmount: 150, rentAmount: 100, payableAmount: 50, payableLabel: "Electricite" });
+    const retPost = svc.ledger.post.mock.calls[1][0];
+    expect(retPost.lines).toContainEqual(expect.objectContaining({ accountId: PAYABLE, side: "CREDIT", amount: 50, description: "Electricite" }));
+    expect(retPost.lines.some((l: any) => l.accountId === MAINT)).toBe(false);
+    expect(balanced(retPost.lines)).toBe(true);
+    expect(rec.sets.find((x) => x.status === "returned")).toMatchObject({ deductionAmount: "50", returnedAmount: "850" });
+    expect(res.split).toMatchObject({ rentAmount: 100, payableAmount: 50, payableLabel: "Electricite", damagesAmount: 0 });
+  });
+
+  it("sans impayes : comportement inchange (tout en Maintenance, un seul ledger)", async () => {
+    const { svc, rec } = makeSvc();
+    withAccounts(svc);
+    svc.noticeDueLines.mockResolvedValue({ lines: [] });
+    await ret(svc, { deductionAmount: 100 });
+    expect(svc.ledger.post).toHaveBeenCalledTimes(1);
+    expect(rec.inserts.map((i) => i.amount)).toEqual([900, 100]);
+    expect(svc.ledger.post.mock.calls[0][0].lines).toContainEqual(expect.objectContaining({ accountId: MAINT, side: "CREDIT", amount: 100 }));
+    expect(rec.sets.find((x) => x.status === "returned")).toMatchObject({ deductionAmount: "100", returnedAmount: "900" });
+  });
+
+  it("depassements et decimales refuses, sans aucune ecriture", async () => {
+    const a = makeSvc();
+    expect(await codeOf(ret(a.svc, { deductionAmount: 300, rentAmount: 250 }))).toBe("RENT_EXCEEDS_UNPAID");
+    const b = makeSvc();
+    expect(await codeOf(ret(b.svc, { deductionAmount: 100, rentAmount: 80, payableAmount: 50 }))).toBe("RETENTION_EXCEEDED");
+    const c = makeSvc();
+    expect(await codeOf(ret(c.svc, { deductionAmount: 100, payableAmount: 0.001 }))).toMatch(/decimales/);
+    const d = makeSvc();
+    expect(await codeOf(ret(d.svc, { payableAmount: 10 }))).toBe("NO_RETENTION");
+    for (const x of [a, b, c, d]) { expect(x.rec.inserts).toHaveLength(0); expect(x.svc.ledger.post).not.toHaveBeenCalled(); }
+  });
+
+  it("apercu : impayes, part loyers proposee, rendu, aucune ecriture", async () => {
+    const { svc, rec } = makeSvc();
+    const r = await svc.previewReturnDeposit(9, { returnDate: "2027-05-01", deductionAmount: 300, payableAmount: 20 }, 1);
+    expect(r).toMatchObject({ held: 1000, deduction: 300, totalUnpaid: 200, rentAmount: 200, payableAmount: 20, damagesAmount: 80, returnedAmount: 700 });
+    expect(rec.inserts).toHaveLength(0);
+    expect(rec.sets).toHaveLength(0);
   });
 });

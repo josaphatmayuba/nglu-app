@@ -4453,7 +4453,103 @@ export class PropertyManagementService implements OnModuleInit {
     return this.findDeposit(depositId);
   }
 
-  async returnDeposit(leaseId: number, input: ReturnDepositDto, orgId: number, proof?: any, publicApiBase?: string, propertyScope: "all" | number[] = "all") {
+  /**
+   * Repartition de la retenue de restitution (lecture seule, partagee apercu/restitution).
+   * Retenue R = deductionAmount (plafonnee a la caution disponible) =
+   *   rent (imputee sur les echeances impayees) + payable (facture a payer plus tard) + damages (Maintenance).
+   * Regle metier : sans rentAmount, la retenue sert d'abord aux loyers impayes :
+   *   rent = min(impayes, R - payable). rentAmount explicite (y compris 0) est respecte.
+   * Aucun arrondi silencieux : montants hors decimales de la devise refuses.
+   */
+  private async planDepositReturn(lease: any, dep: any, input: ReturnDepositDto, orgId: number) {
+    const decimals = await this.currencyDecimals((lease as any).currencyId ?? (dep as any).currencyId ?? null);
+    const held = roundMoney(Number(dep.amount) - Number((dep as any).rentAppliedAmount ?? 0), decimals);
+    const deduction = roundMoney(Math.min(Math.max(0, Number(input.deductionAmount ?? 0)), held), decimals);
+    const returned = roundMoney(held - deduction, decimals);
+    const exact = (v: unknown, label: string) => {
+      const n = Number(v ?? 0);
+      if (!Number.isFinite(n) || n < 0) throw new BadRequestException(`${label} invalide.`);
+      const r = roundMoney(n, decimals);
+      if (Math.abs(n - r) > 1e-9) throw new BadRequestException(`${label} : ${decimals} decimales maximum.`);
+      return r;
+    };
+    const base = { decimals, held, deduction, returned, rent: 0, payable: 0, damages: deduction, totalUnpaid: 0, dctx: null as any, rentPlan: null as any };
+    const payable = exact(input.payableAmount, "Montant a payer");
+    const explicitRent = input.rentAmount == null ? null : exact(input.rentAmount, "Montant impute sur les echeances");
+    if (!(deduction > 0)) {
+      if (payable > 0 || (explicitRent ?? 0) > 0) {
+        throw new BadRequestException({ code: "NO_RETENTION", message: "Aucune retenue : rien a imputer ni a mettre en attente de paiement." });
+      }
+      return base;
+    }
+    const dctx = await this.depositDuesContext(lease, dep, Number(lease.id), orgId);
+    const mk = (amount: number | null) => planDepositApplication({
+      dues: dctx.dues, available: deduction, amount, mode: "auto", terminationDate: dctx.terminationDate, decimals,
+    });
+    const totalUnpaid = mk(null).totalUnpaid;
+    if (payable > deduction) throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: "Le montant a payer depasse la retenue." });
+    const rent = explicitRent ?? roundMoney(Math.min(totalUnpaid, deduction - payable), decimals);
+    if (rent > totalUnpaid) throw new BadRequestException({ code: "RENT_EXCEEDS_UNPAID", message: "Le montant impute depasse le total des loyers impayes." });
+    if (roundMoney(rent + payable, decimals) > deduction) {
+      throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: "Loyers imputes + montant a payer depassent la retenue." });
+    }
+    const damages = roundMoney(deduction - rent - payable, decimals);
+    return { ...base, rent, payable, damages, totalUnpaid, dctx, rentPlan: rent > 0 ? mk(rent) : null };
+  }
+
+  /** Apercu SANS ecriture de la restitution de caution (repartition retenue / rendu). */
+  async previewReturnDeposit(leaseId: number, input: ReturnDepositDto, orgId: number, propertyScope: "all" | number[] = "all") {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    const [dep] = await this.db
+      .select()
+      .from(realEstateSecurityDeposits)
+      .where(and(
+        eq(realEstateSecurityDeposits.leaseId, leaseId),
+        eq(realEstateSecurityDeposits.status, "held"),
+        eq(realEstateSecurityDeposits.isActive, 1),
+      ))
+      .orderBy(desc(realEstateSecurityDeposits.id))
+      .limit(1);
+    if (!dep) throw new BadRequestException("Aucune caution détenue à restituer pour ce bail.");
+    const p = await this.planDepositReturn(lease, dep, input, orgId);
+    // Sans retenue, les impayes sont quand meme listes (information) ; devise differente : non proposes.
+    let totalUnpaid = p.totalUnpaid;
+    let dues: any[] = [];
+    if (p.dctx) dues = eligibleDues(p.dctx.dues, p.dctx.terminationDate, p.decimals);
+    else {
+      try {
+        const c = await this.depositDuesContext(lease, dep, leaseId, orgId);
+        dues = eligibleDues(c.dues, c.terminationDate, c.decimals);
+        totalUnpaid = roundMoney(dues.reduce((s, d) => s + Number(d.remaining), 0), p.decimals);
+      } catch { /* impayes non proposes */ }
+    }
+    return {
+      leaseId,
+      depositId: Number(dep.id),
+      held: p.held,
+      deduction: p.deduction,
+      totalUnpaid,
+      rentAmount: p.rent,
+      payableAmount: p.payable,
+      damagesAmount: p.damages,
+      returnedAmount: p.returned,
+      allocations: p.rentPlan?.allocations ?? [],
+      warnings: p.rentPlan?.warnings ?? [],
+      dues,
+    };
+  }
+
+  /**
+   * Restitution de caution. La retenue est repartie (voir planDepositReturn) :
+   * - loyers : paiement « deposit » (debit Tenant Deposits / credit revenu loyer, comme applyDepositToRent,
+   *   cumule dans rent_applied_amount, ecrit EN PREMIER et auto-compense) ;
+   * - a payer : debit Tenant Deposits / credit « Factures a payer » ;
+   * - degats : debit Tenant Deposits / credit Maintenance ; rendu : credit Caisse/Banque.
+   * deduction_amount stocke = a payer + degats (la part loyers est dans rent_applied_amount,
+   * invariant amount = rentApplied + returned + deduction conserve pour reclassify-retention).
+   */
+  async returnDeposit(leaseId: number, input: ReturnDepositDto, orgId: number, proof?: any, publicApiBase?: string, propertyScope: "all" | number[] = "all", userId?: number) {
     const lease = await this.getLeaseOrThrow(leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
     const returnProofUrl = (await this.saveProofFile(proof, `domus/deposits/${orgId}`)) ?? input.proofUrl ?? null;
@@ -4471,52 +4567,87 @@ export class PropertyManagementService implements OnModuleInit {
     const deposit = rows[0];
 
     // Disponible = caution detenue - part deja imputee sur des loyers (le passif correspondant est deja solde).
-    const held = roundMoney(Number(deposit.amount) - Number((deposit as any).rentAppliedAmount ?? 0));
-    const deduction = roundMoney(Math.min(Math.max(0, Number(input.deductionAmount ?? 0)), held));
-    const returned = roundMoney(held - deduction);
+    const plan = await this.planDepositReturn(lease, deposit, input, orgId);
+    const { returned, rent, payable, damages } = plan;
+    const keptDeduction = roundMoney(payable + damages, plan.decimals);
+    const returnDay = String(input.returnDate).slice(0, 10);
+    const ref = lease.reference || lease.id;
 
     // Restitution : on solde le passif « Tenant Deposits » (débit) ; la part rendue
-    // sort de Caisse/Banque (crédit) et la retenue couvre la maintenance (crédit).
+    // sort de Caisse/Banque (crédit), les degats creditent la maintenance, la part a payer un passif.
     const tenantDeposits = await this.getOrCreateLiabilitySubAccount("Tenant Deposits", orgId);
     const refundCredit = await this.resolveTreasuryAccount(orgId, this.treasuryMethodOrCash(input.returnMethod));
     const currencyId = (deposit as any).currencyId ?? (lease as any).currencyId ?? (await this.resolveDefaultCurrency(orgId));
+    const maintenance = damages > 0 ? await this.getOrCreateExpenseSubAccount("Maintenance", orgId) : null;
+    const payableLabel = ((input.payableLabel || "").trim()) || `Facture a payer (retenue caution bail ${ref})`;
+    const payableAccount = payable > 0 ? await this.getOrCreateLiabilitySubAccount("Factures a payer", orgId) : null;
+    const prep = rent > 0 ? await this.prepareDepositRentPosting(lease, rent, orgId) : null;
+
+    // Part loyers : reservation atomique puis paiement (compensation interne si echec).
+    let rentPaymentId: number | null = null;
+    if (rent > 0) {
+      const reserved: any = await this.db
+        .update(realEstateSecurityDeposits)
+        .set({
+          rentAppliedAmount: sql`${realEstateSecurityDeposits.rentAppliedAmount} + ${this.money(rent)}`,
+          updatedAt: sql`CURRENT_TIMESTAMP`,
+        })
+        .where(and(
+          eq(realEstateSecurityDeposits.id, Number(deposit.id)),
+          eq(realEstateSecurityDeposits.organizationId, orgId),
+          eq(realEstateSecurityDeposits.status, "held"),
+          eq(realEstateSecurityDeposits.isActive, 1),
+          sql`${realEstateSecurityDeposits.amount} - ${realEstateSecurityDeposits.rentAppliedAmount} >= ${this.money(rent)}`,
+        ));
+      if (Number((Array.isArray(reserved) ? reserved[0] : reserved)?.affectedRows ?? 0) === 0) {
+        throw new ConflictException({ code: "DEPOSIT_CONFLICT", message: "La caution disponible a change : actualisez et recommencez." });
+      }
+      rentPaymentId = await this.writeDepositRentPayment({
+        lease,
+        orgId,
+        depositId: Number(deposit.id),
+        currencyId: currencyId ?? null,
+        amount: rent,
+        applicationDate: returnDay,
+        prep: prep!,
+        debitAccountId: tenantDeposits,
+        debitDescription: "Retenue caution imputee sur loyer",
+        txType: "OD - Security Deposit Applied to Rent",
+        txParticulars: `Retenue sur caution imputee sur loyers impayes — bail ${ref}`,
+        ledgerParticulars: `Retenue sur caution imputee sur loyers impayes — bail ${ref}`,
+        note: "Payé par la retenue sur caution (restitution)",
+        release: () => this.releaseDepositReservation(Number(deposit.id), orgId, rent),
+        logLabel: `returnDeposit bail ${leaseId}`,
+      });
+    }
+
+    const legacyTx = (debitId: number, creditId: number, amount: number, particulars: string) =>
+      this.db.insert(transactions).values({
+        organizationId: orgId,
+        date: new Date(input.returnDate),
+        debitId,
+        creditId,
+        particulars,
+        amount,
+        currencyId: currencyId ?? null,
+        type: "Security Deposit Return",
+        relatedId: String(lease.id),
+        status: "true",
+        createdAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      });
 
     let returnTransactionId: number | null = null;
     if (returned > 0) {
-      const [txResult] = await this.db.insert(transactions).values({
-        organizationId: orgId,
-        date: new Date(input.returnDate),
-        debitId: tenantDeposits,
-        creditId: refundCredit,
-        particulars: input.notes || `Caution restituée — bail ${lease.reference || lease.id}`,
-        amount: returned,
-        currencyId: currencyId ?? null,
-        type: "Security Deposit Return",
-        relatedId: String(lease.id),
-        status: "true",
-        createdAt: sql`CURRENT_TIMESTAMP`,
-        updatedAt: sql`CURRENT_TIMESTAMP`,
-      });
+      const [txResult] = await legacyTx(tenantDeposits, refundCredit, returned, input.notes || `Caution restituée — bail ${ref}`);
       returnTransactionId = Number(txResult.insertId);
     }
-    // Retenue pour dégâts : le passif est soldé (débit) contre un revenu/compensation
-    // de maintenance (crédit Maintenance expense → réduit la charge).
-    if (deduction > 0) {
-      const maintenance = await this.getOrCreateExpenseSubAccount("Maintenance", orgId);
-      await this.db.insert(transactions).values({
-        organizationId: orgId,
-        date: new Date(input.returnDate),
-        debitId: tenantDeposits,
-        creditId: maintenance,
-        particulars: input.deductionReason || `Retenue sur caution (dégâts) — bail ${lease.reference || lease.id}`,
-        amount: deduction,
-        currencyId: currencyId ?? null,
-        type: "Security Deposit Return",
-        relatedId: String(lease.id),
-        status: "true",
-        createdAt: sql`CURRENT_TIMESTAMP`,
-        updatedAt: sql`CURRENT_TIMESTAMP`,
-      });
+    // Degats : le passif est solde (debit) contre la maintenance (credit Maintenance expense → reduit la charge).
+    if (damages > 0) {
+      await legacyTx(tenantDeposits, maintenance!, damages, input.deductionReason || `Retenue sur caution (dégâts) — bail ${ref}`);
+    }
+    if (payable > 0) {
+      await legacyTx(tenantDeposits, payableAccount!, payable, payableLabel);
     }
 
     await this.db
@@ -4524,7 +4655,7 @@ export class PropertyManagementService implements OnModuleInit {
       .set({
         status: "returned",
         returnTransactionId,
-        deductionAmount: deduction > 0 ? this.money(deduction) : null,
+        deductionAmount: keptDeduction > 0 ? this.money(keptDeduction) : null,
         deductionReason: input.deductionReason ?? null,
         returnedAmount: this.money(returned),
         returnMethod: input.returnMethod ?? "bank",
@@ -4534,8 +4665,8 @@ export class PropertyManagementService implements OnModuleInit {
       })
       .where(eq(realEstateSecurityDeposits.id, deposit.id));
 
-    // Ecriture moderne (dual-write) : restitution caution. Le passif soldé (débit)
-    // = part rendue (crédit caisse/banque) + retenue (crédit maintenance). Equilibree.
+    // Ecriture moderne (dual-write) : le passif soldé (débit) = part rendue (crédit caisse/banque)
+    // + dégâts (crédit maintenance) + à payer (crédit passif). Equilibree. Part loyers = RENT-<id> separe.
     const returnLines: Array<{ accountId: number; side: "DEBIT" | "CREDIT"; amount: number; description?: string }> = [];
     if (returned > 0) {
       returnLines.push(
@@ -4543,11 +4674,16 @@ export class PropertyManagementService implements OnModuleInit {
         { accountId: refundCredit, side: "CREDIT", amount: returned, description: input.notes || "Caution restituée" },
       );
     }
-    if (deduction > 0) {
-      const maintenance = await this.getOrCreateExpenseSubAccount("Maintenance", orgId);
+    if (damages > 0) {
       returnLines.push(
-        { accountId: tenantDeposits, side: "DEBIT", amount: deduction, description: "Solde passif caution (retenue)" },
-        { accountId: maintenance, side: "CREDIT", amount: deduction, description: input.deductionReason || "Retenue sur caution (dégâts)" },
+        { accountId: tenantDeposits, side: "DEBIT", amount: damages, description: "Solde passif caution (retenue)" },
+        { accountId: maintenance!, side: "CREDIT", amount: damages, description: input.deductionReason || "Retenue sur caution (dégâts)" },
+      );
+    }
+    if (payable > 0) {
+      returnLines.push(
+        { accountId: tenantDeposits, side: "DEBIT", amount: payable, description: "Solde passif caution (a payer)" },
+        { accountId: payableAccount!, side: "CREDIT", amount: payable, description: payableLabel },
       );
     }
     if (returnLines.length >= 2) {
@@ -4555,7 +4691,7 @@ export class PropertyManagementService implements OnModuleInit {
         {
           date: new Date(input.returnDate),
           reference: `DEPOSIT-RET-${deposit.id}`,
-          particulars: `Restitution caution — bail ${lease.reference || lease.id}`,
+          particulars: `Restitution caution — bail ${ref}`,
           sourceModule: "rent",
           relatedId: String(lease.id),
           currencyId: currencyId ?? undefined,
@@ -4566,11 +4702,23 @@ export class PropertyManagementService implements OnModuleInit {
       );
     }
 
+    const warnings: string[] = [...(plan.rentPlan?.warnings ?? [])];
+    if (rentPaymentId) {
+      const w = await this.afterDepositRentPayment(lease, orgId, rentPaymentId, plan.dctx.flagged, "auto", undefined, userId, returnDay, `returnDeposit bail ${leaseId}`);
+      if (w) warnings.push(w);
+    }
+
     await this.publishPaymentUpdate("updated", deposit.id, {
       propertyId: lease.propertyId,
       unitId: lease.unitId,
     });
-    return this.findDeposit(deposit.id);
+    const saved: any = await this.findDeposit(deposit.id);
+    return {
+      ...saved,
+      split: { rentAmount: rent, payableAmount: payable, payableLabel: payable > 0 ? payableLabel : null, damagesAmount: damages, returnedAmount: returned, rentPaymentId },
+      allocations: plan.rentPlan?.allocations ?? [],
+      warnings,
+    };
   }
 
   private async findDeposit(id: number) {
