@@ -482,9 +482,14 @@ export class LedgerService {
         side: journalEntryLines.side,
         amount: journalEntryLines.amount,
         status: journalEntries.status,
+        // Additif : devise de l'en-tete (solde courant global conserve ; le front ventile par devise).
+        currencyId: journalEntries.currencyId,
+        currencyCode: currencies.currencyCode,
+        sourceModule: journalEntries.sourceModule,
       })
       .from(journalEntryLines)
       .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+      .leftJoin(currencies, eq(currencies.id, journalEntries.currencyId))
       .where(and(...conditions))
       .orderBy(journalEntries.date, journalEntryLines.id);
 

@@ -5,6 +5,8 @@ import { LoginScreen, useAuthToken, clearAuth, getUser } from "./auth.jsx";
 import { AiAssistant } from "./aiAssistant.jsx";
 import { cleanCurrencySymbol, defaultSymbol } from "./currency.js";
 import { Forecast } from "./forecast.jsx";
+import { fmtDate } from "./dates.js";
+import { AccountLedgerModal, EntryDetailModal, ExchangeDetailModal, PurchaseInvoiceModal, PendingDetailModal, curLabel, fmtExactAmount, moneyExact } from "./detail.jsx";
 
 /* ───────────────────────────────────────────────────────────────────────
    Icônes (SVG inline, style lucide) — aucune dépendance externe.
@@ -661,10 +663,12 @@ function Todo({ icon, tone, title, sub, onClick }) {
 
 /* ── Journaux ──────────────────────────────────────────────────────────── */
 function Journaux({ transactions, onNew, canMutate }) {
+  const [openId, setOpenId] = React.useState(null);
   const txs = transactions || [];
   const codeFor = (t) => String(t.type || t.sourceModule || "OD").slice(0, 2).toUpperCase();
   const rows = txs.slice(0, 8).map((t) => ({
-    date: String(t.date || "").slice(5).split("-").reverse().join("/"),
+    id: t.id,
+    date: fmtDate(t.date, ""),
     piece: t.reference || `${codeFor(t)}-${String(t.id).padStart(4, "0")}`,
     label: t.particulars,
     debit: Number(t.totalDebit ?? t.amount ?? 0),
@@ -711,13 +715,14 @@ function Journaux({ transactions, onNew, canMutate }) {
             <thead><tr><th>Date</th><th>Pièce</th><th>Libellé</th><th className="r">Débit</th><th className="r">Crédit</th></tr></thead>
             <tbody>
               {list.map((r, i) => (
-                <tr key={i}><td>{r.date}</td><td className="muted">{r.piece}</td><td style={{ fontVariantNumeric: "normal" }}>{r.label}</td><td className="r pos">{r.debit ? `${nf.format(r.debit)} ${r.currencyCode}` : <span className="muted">—</span>}</td><td className="r neg">{r.credit ? `${nf.format(r.credit)} ${r.currencyCode}` : <span className="muted">—</span>}</td></tr>
+                <tr key={i} style={{ cursor: r.id != null ? "pointer" : undefined }} onClick={() => r.id != null && setOpenId(r.id)} title="Voir le détail"><td>{r.date}</td><td className="muted">{r.piece}</td><td style={{ fontVariantNumeric: "normal" }}>{r.label}</td><td className="r pos">{r.debit ? `${nf.format(r.debit)} ${r.currencyCode}` : <span className="muted">—</span>}</td><td className="r neg">{r.credit ? `${nf.format(r.credit)} ${r.currencyCode}` : <span className="muted">—</span>}</td></tr>
               ))}
               {list.length === 0 && <tr><td colSpan={5} className="muted">Aucune écriture réelle.</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
+      {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -733,6 +738,7 @@ function Ecritures({ curFilter, dateRange, onNew, canMutate }) {
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [openId, setOpenId] = React.useState(null);
   const PAGE = 20;
 
   // Pagination + filtres CÔTÉ SERVEUR (mêmes query params que le Grand livre).
@@ -768,7 +774,8 @@ function Ecritures({ curFilter, dateRange, onNew, canMutate }) {
   const loadMore = () => fetchPage(raw?.length || 0, false);
 
   const rows = (raw || []).map((t) => ({
-    date: String(t.date || "").slice(0, 10).split("-").reverse().join("/"),
+    id: t.id,
+    date: fmtDate(t.date, ""),
     journal: String(t.sourceModule || t.type || "OD").slice(0, 12),
     reference: t.reference || (t.id != null ? `#${t.id}` : ""),
     label: t.particulars,
@@ -819,13 +826,14 @@ function Ecritures({ curFilter, dateRange, onNew, canMutate }) {
             <thead><tr><th>Date</th><th>Journal</th><th>Libellé</th><th className="r">Montant</th><th className="r">Statut</th></tr></thead>
             <tbody>
               {list.map((r, i) => (
-                <tr key={i}><td>{r.date}</td><td><span className="chip ink">{r.journal}</span></td><td style={{ fontVariantNumeric: "normal" }}>{r.label}</td><td className="r">{mc(r.amount, r)}</td><td className="r"><span className={`chip ${r.status === "Brouillon" ? "amber" : r.status === "Contre-passée" ? "ink" : "emerald"}`}>{r.status}</span></td></tr>
+                <tr key={i} style={{ cursor: "pointer" }} onClick={() => setOpenId(r.id)} title="Voir le détail"><td>{r.date}</td><td><span className="chip ink">{r.journal}</span></td><td style={{ fontVariantNumeric: "normal" }}>{r.label}</td><td className="r">{mc(r.amount, r)}</td><td className="r"><span className={`chip ${r.status === "Brouillon" ? "amber" : r.status === "Contre-passée" ? "ink" : "emerald"}`}>{r.status}</span></td></tr>
               ))}
               {raw === null && <tr><td colSpan={5} className="muted">Chargement…</td></tr>}
               {raw && list.length === 0 && <tr><td colSpan={5} className="muted">Aucune écriture ne correspond aux filtres.</td></tr>}
             </tbody>
           </table>
         </div>
+        {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
         {raw && list.length < total && (
           <div className="section-head" style={{ justifyContent: "center", marginTop: 8 }}>
             <button className="btn btn-ghost" disabled={loading} onClick={loadMore}>{loading ? "Chargement…" : `Afficher plus (${total - list.length} restantes)`}</button>
@@ -1087,35 +1095,96 @@ const MODULE_LABELS = {
   purchase: "Facture d'achat",
   maintenance: "Maintenance (immobilier)",
 };
+const apCents = (s) => { if (s == null) return 0; const [i, d = ""] = String(s).replace("-", "").split("."); const c = Number(i) * 100 + Number((d + "00").slice(0, 2)); return String(s).startsWith("-") ? -c : c; };
+const apCentsText = (c) => `${c < 0 ? "-" : ""}${Math.floor(Math.abs(c) / 100)}.${String(Math.abs(c) % 100).padStart(2, "0")}`;
+// Totaux PAR devise (jamais de somme entre devises).
+function totalsByCurrency(items) {
+  const m = new Map();
+  for (const i of items) {
+    if (i.amount == null) continue;
+    const label = curLabel(i.currency) || "(devise non précisée)";
+    m.set(label, (m.get(label) || 0) + apCents(i.amount));
+  }
+  return [...m.entries()].map(([label, c]) => `${fmtExactAmount(apCentsText(c))} ${label}`);
+}
+const bienOf = (i) => i.maintenance ? [i.maintenance.propertyName, i.maintenance.unitName].filter(Boolean).join(" / ") : "";
+
 function Approbations({ canMutate }) {
   const [pending, setPending] = React.useState(null);
   const [reqs, setReqs] = React.useState([]);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [detail, setDetail] = React.useState(null);
+  const [sel, setSel] = React.useState(() => new Set());
+  const [q, setQ] = React.useState("");
+  const [mod, setMod] = React.useState("");
+  const [bien, setBien] = React.useState("");
+  const [minMt, setMinMt] = React.useState("");
+  const [maxMt, setMaxMt] = React.useState("");
 
   const load = React.useCallback(async () => {
     try {
       setError("");
       const [p, r] = await Promise.all([
-        api.pendingApprovals().catch(() => []),
+        api.pendingApprovalDetails().catch(async (e) => {
+          // Repli : liste brute (contrat historique) si l'endpoint enrichi est indisponible.
+          const raw = await api.pendingApprovals().catch(() => { throw e; });
+          return (Array.isArray(raw) ? raw : []).map((i) => ({ instanceId: i.id, entityType: i.entityType, entityId: i.entityId, currentStep: i.currentStep, submittedAt: i.createdAt, amount: null, currency: null, lines: [], history: [] }));
+        }),
         api.approvalRequirements().catch(() => []),
       ]);
       setPending(Array.isArray(p) ? p : []);
+      setSel(new Set());
       setReqs(Array.isArray(r) ? r : []);
     } catch (e) { setError(String(e.message || e)); setPending([]); }
   }, []);
   React.useEffect(() => { load(); }, [load]);
 
-  const decide = async (id, action) => {
-    const comment = window.prompt(action === "approve" ? "Commentaire d'approbation (optionnel) :" : "Motif du rejet :") ?? "";
-    if (action === "reject" && !comment) return;
+  const approve = async (item) => {
     setBusy(true);
-    try {
-      if (action === "approve") await api.approveInstance(id, comment);
-      else await api.rejectInstance(id, comment);
-      await load();
-    } catch (e) { setError(String(e.message || e)); }
+    try { await api.approveInstance(item.instanceId, ""); setDetail(null); await load(); }
+    catch (e) { setError(String(e.message || e)); }
     finally { setBusy(false); }
+  };
+  const reject = async (item, reason) => {
+    if (!reason) return;
+    setBusy(true);
+    try { await api.rejectInstance(item.instanceId, reason); setDetail(null); await load(); }
+    catch (e) { setError(String(e.message || e)); }
+    finally { setBusy(false); }
+  };
+
+  const modules = Array.from(new Set((pending || []).map((i) => i.entityType))).sort();
+  const biens = Array.from(new Set((pending || []).map(bienOf).filter(Boolean))).sort();
+  const filtered = (pending || []).filter((i) => {
+    if (mod && i.entityType !== mod) return false;
+    if (bien && bienOf(i) !== bien) return false;
+    if (minMt !== "" && (i.amount == null || apCents(i.amount) < Math.round(Number(minMt) * 100))) return false;
+    if (maxMt !== "" && (i.amount == null || apCents(i.amount) > Math.round(Number(maxMt) * 100))) return false;
+    const t = q.trim().toLowerCase();
+    if (t) {
+      const hay = `${i.description || ""} ${i.entityId} ${i.reference || ""} ${i.vendor || ""} ${bienOf(i)} ${i.maintenance?.ticketTitle || ""}`.toLowerCase();
+      if (!hay.includes(t)) return false;
+    }
+    return true;
+  });
+  const selected = filtered.filter((i) => sel.has(i.instanceId));
+  const toggle = (id) => setSel((c) => { const n = new Set(c); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const allSelected = filtered.length > 0 && selected.length === filtered.length;
+
+  const approveSelection = async () => {
+    if (!selected.length) return;
+    const totals = totalsByCurrency(selected);
+    if (!window.confirm(`Approuver ${selected.length} dépense(s) ?\n\nTotal :\n${totals.length ? totals.join("\n") : "montants non disponibles"}`)) return;
+    setBusy(true);
+    const failed = [];
+    for (const i of selected) {
+      try { await api.approveInstance(i.instanceId, ""); }
+      catch (e) { failed.push(`#${i.entityId} : ${String(e.message || e)}`); }
+    }
+    setBusy(false);
+    await load();
+    if (failed.length) setError(`${failed.length} échec(s) : ${failed.join(" ; ")}`);
   };
 
   // Active/désactive le gate d'approbation d'un module (comptabilisation différée).
@@ -1136,6 +1205,8 @@ function Approbations({ canMutate }) {
     const r = reqs.find((x) => x.sourceModule === mod);
     return { sourceModule: mod, isActive: !!(r && r.isActive) };
   });
+  const totalsAll = totalsByCurrency(filtered);
+  const tb = { minHeight: 44, minWidth: 44 };
 
   return (
     <>
@@ -1143,33 +1214,55 @@ function Approbations({ canMutate }) {
       {error && <div className="card pad" style={{ marginBottom: 12, color: "var(--rose-600)" }}>{error}</div>}
 
       <div className="card pad table-card" style={{ marginBottom: 16 }}>
-        <div className="section-head"><h3 className="font-display">Dépenses en attente d'approbation</h3><span className="tiny">{pending ? `${pending.length} en attente` : "Chargement…"}</span></div>
+        <div className="section-head"><h3 className="font-display">Dépenses en attente d'approbation</h3><span className="tiny">{pending ? `${filtered.length} / ${pending.length} en attente` : "Chargement…"}</span></div>
+        {pending && pending.length > 0 && (
+          <div className="tiny" style={{ marginBottom: 8 }}>Total en attente par devise : <b>{totalsAll.length ? totalsAll.join(" · ") : "—"}</b></div>
+        )}
+        <div className="searchbar">
+          <label className="search-input" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Icon name="search" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Description, fournisseur, bien, référence…" style={{ border: "none", outline: "none", background: "transparent", flex: 1, font: "inherit", color: "inherit" }} />
+          </label>
+          <select className="select" style={tb} value={mod} onChange={(e) => setMod(e.target.value)}>
+            <option value="">Tous modules</option>
+            {modules.map((m) => <option key={m} value={m}>{MODULE_LABELS[m] || m}</option>)}
+          </select>
+          <select className="select" style={tb} value={bien} onChange={(e) => setBien(e.target.value)}>
+            <option value="">Tous biens</option>
+            {biens.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
+          <input className="select" style={{ ...tb, width: 110 }} type="number" inputMode="decimal" value={minMt} onChange={(e) => setMinMt(e.target.value)} placeholder="Montant min" />
+          <input className="select" style={{ ...tb, width: 110 }} type="number" inputMode="decimal" value={maxMt} onChange={(e) => setMaxMt(e.target.value)} placeholder="Montant max" />
+          {canMutate && <button className="btn btn-accent grad-accent" style={tb} disabled={busy || !selected.length} onClick={approveSelection}>Approuver la sélection ({selected.length})</button>}
+        </div>
         <div className="tbl-scroll">
-          <table className="tbl num" style={{ minWidth: 640 }}>
-            <thead><tr><th>Soumis le</th><th>Module</th><th>Référence</th><th>Étape</th><th className="r">Action</th></tr></thead>
+          <table className="tbl num" style={{ minWidth: 860 }}>
+            <thead><tr>
+              {canMutate && <th style={{ width: 44 }}><input type="checkbox" aria-label="Tout sélectionner" checked={allSelected} onChange={() => setSel(allSelected ? new Set() : new Set(filtered.map((i) => i.instanceId)))} style={{ width: 20, height: 20 }} /></th>}
+              <th>Soumis le</th><th>Module</th><th>Description</th><th>Bien / Unité</th><th className="r">Montant</th><th>Étape</th><th className="r">Action</th></tr></thead>
             <tbody>
-              {(pending || []).map((i) => (
-                <tr key={i.id}>
-                  <td>{(i.createdAt || "").slice(0, 10)}</td>
-                  <td><span className="chip">{MODULE_LABELS[i.entityType] || i.entityType}</span></td>
-                  <td className="muted">#{i.entityId}</td>
+              {filtered.map((i) => (
+                <tr key={i.instanceId} style={{ cursor: "pointer" }} onClick={() => setDetail(i)}>
+                  {canMutate && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Sélectionner ${i.entityId}`} checked={sel.has(i.instanceId)} onChange={() => toggle(i.instanceId)} style={{ width: 20, height: 20 }} /></td>}
+                  <td>{fmtDate(i.submittedAt, "")}</td>
+                  <td><span className="chip">{MODULE_LABELS[i.entityType] || i.entityType}</span><div className="muted tiny">#{i.entityId}</div></td>
+                  <td style={{ fontVariantNumeric: "normal", maxWidth: 280 }}>{i.description || <span className="muted">Détail non disponible</span>}{i.vendor ? <div className="muted tiny">{i.vendor}</div> : null}</td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{bienOf(i) || "—"}{i.maintenance ? <div className="muted tiny">Ticket #{i.maintenance.ticketId}</div> : null}</td>
+                  <td className="r">{moneyExact(i.amount, i.currency)}</td>
                   <td>étape {Number(i.currentStep) + 1}</td>
-                  <td className="r">
-                    {canMutate ? (
-                      <span style={{ display: "inline-flex", gap: 6 }}>
-                        <button className="btn-sm grad-accent" disabled={busy} onClick={() => decide(i.id, "approve")}>Approuver</button>
-                        <button className="btn-sm" disabled={busy} onClick={() => decide(i.id, "reject")}>Rejeter</button>
-                      </span>
-                    ) : <span className="muted tiny">lecture seule</span>}
+                  <td className="r" onClick={(e) => e.stopPropagation()}>
+                    <button className="btn-sm" style={tb} onClick={() => setDetail(i)}>Détail</button>
                   </td>
                 </tr>
               ))}
-              {pending && pending.length === 0 && <tr><td colSpan={5} className="muted">Aucune dépense en attente. 🎉</td></tr>}
-              {pending === null && <tr><td colSpan={5} className="muted">Chargement…</td></tr>}
+              {pending && pending.length > 0 && filtered.length === 0 && <tr><td colSpan={8} className="muted">Aucun élément ne correspond aux filtres.</td></tr>}
+              {pending && pending.length === 0 && <tr><td colSpan={8} className="muted">Aucune dépense en attente.</td></tr>}
+              {pending === null && <tr><td colSpan={8} className="muted">Chargement…</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
+      {detail && <PendingDetailModal item={detail} canMutate={canMutate} busy={busy} onApprove={approve} onReject={reject} onClose={() => setDetail(null)} />}
 
       <div className="card pad table-card">
         <div className="section-head"><h3 className="font-display">Modules sous approbation obligatoire</h3><span className="tiny">Gate de comptabilisation différée</span></div>
@@ -1202,6 +1295,7 @@ function GrandLivre({ curFilter, dateRange }) {
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [reverseId, setReverseId] = React.useState(null); // id de l'écriture à contre-passer (ouvre le modal)
+  const [openId, setOpenId] = React.useState(null);
   const [total, setTotal] = React.useState(0); // nb total d'écritures (côté serveur) pour « Afficher plus »
   const [loading, setLoading] = React.useState(false);
   const [q, setQ] = React.useState("");
@@ -1317,15 +1411,15 @@ function GrandLivre({ curFilter, dateRange }) {
             <thead><tr><th>Date</th><th>Pièce</th><th>Libellé</th><th>Module</th><th className="r">Débit</th><th className="r">Crédit</th><th>Statut</th><th></th></tr></thead>
             <tbody>
               {(entries || []).map((e) => (
-                <tr key={e.id} style={e.reversalOfId ? { opacity: 0.6 } : undefined}>
-                  <td>{(e.date || "").slice(0, 10)}</td>
+                <tr key={e.id} style={{ cursor: "pointer", ...(e.reversalOfId ? { opacity: 0.6 } : {}) }} onClick={() => setOpenId(e.id)} title="Voir le détail">
+                  <td>{fmtDate(e.date, "")}</td>
                   <td className="muted">{e.reference || `#${e.id}`}</td>
                   <td style={{ fontVariantNumeric: "normal" }}>{e.particulars}</td>
                   <td><span className="chip">{e.sourceModule || "—"}</span></td>
                   <td className="r pos">{fmt(e.totalDebit)} {e.currencyCode || CUR}</td>
                   <td className="r neg">{fmt(e.totalCredit)} {e.currencyCode || CUR}</td>
                   <td>{e.reversalOfId ? <span className="chip">contre-passation</span> : e.reversedById ? <span className="chip">contre-passée</span> : <span className="chip pos">{e.status}</span>}</td>
-                  <td className="r">{!e.reversalOfId && !e.reversedById && <button className="navlink" disabled={busy} onClick={() => setReverseId(e.id)} title="Contre-passer"><Icon name="gitCompare" /></button>}</td>
+                  <td className="r" onClick={(ev) => ev.stopPropagation()}>{!e.reversalOfId && !e.reversedById && <button className="navlink" style={{ minHeight: 44, minWidth: 44 }} disabled={busy} onClick={() => setReverseId(e.id)} title="Contre-passer"><Icon name="gitCompare" /></button>}</td>
                 </tr>
               ))}
               {entries === null && <tr><td colSpan={8} className="muted">Chargement…</td></tr>}
@@ -1339,6 +1433,7 @@ function GrandLivre({ curFilter, dateRange }) {
           </div>
         )}
       </div>
+      {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
       {reverseId != null && (
         <FormModal
           title="Contre-passer l'écriture"
@@ -1362,9 +1457,11 @@ function Plan({ accounts, trialBalance, incomeStatement, balanceSheet, canMutate
   const revCur = incomeStatement?.revenueByCurrency || [];
   const expCur = incomeStatement?.expenseByCurrency || incomeStatement?.expensesByCurrency || [];
   const page = usePaginated(accounts || [], 20, (accounts || []).length);
+  const [acct, setAcct] = React.useState(null);
   return (
     <>
       <PageHead eyebrow="SYSCOHADA · OHADA" title="Plan comptable" />
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
       <div className="g4 kpis" style={{ marginBottom: 18 }}>
         <Mini label="Actif" value={<ByCur list={assetsCur} />} />
         <Mini label="Passif" value={<ByCur list={liabCur} />} />
@@ -1378,7 +1475,7 @@ function Plan({ accounts, trialBalance, incomeStatement, balanceSheet, canMutate
             <thead><tr><th>Compte</th><th>Intitulé</th><th>Type</th><th className="r">Solde</th></tr></thead>
             <tbody>
               {page.shown.map((a) => (
-                <tr key={`${a.id}-${a.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{a.code || a.id}</td><td style={{ fontVariantNumeric: "normal" }}>{accountLabel(a)}</td><td><span className="chip ink">{accountType(a)}</span></td><td className={`r ${Number(a.balance || 0) >= 0 ? "pos" : "neg"}`}>{mc(Number(a.balance || 0), a)}</td></tr>
+                <tr key={`${a.id}-${a.currencyId ?? "x"}`} style={{ cursor: "pointer" }} title="Voir les écritures du compte" onClick={() => setAcct({ id: a.id, name: accountLabel(a), cur: a.currencyCode || "" })}><td style={{ fontWeight: 500 }}>{a.code || a.id}</td><td style={{ fontVariantNumeric: "normal" }}>{accountLabel(a)}</td><td><span className="chip ink">{accountType(a)}</span></td><td className={`r ${Number(a.balance || 0) >= 0 ? "pos" : "neg"}`}>{mc(Number(a.balance || 0), a)}</td></tr>
               ))}
               {(!accounts || accounts.length === 0) && <tr><td colSpan={4} className="muted">Aucun sous-compte réel disponible.</td></tr>}
             </tbody>
@@ -1498,6 +1595,7 @@ function curCode(currencies, id) {
 function Change({ accounts = [], currencies = [], canMutate }) {
   const [rows, setRows] = React.useState(null);
   const [showNew, setShowNew] = React.useState(false);
+  const [openEx, setOpenEx] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   // Liste complete des sous-comptes (y compris ceux sans ecriture, absents des
@@ -1558,8 +1656,8 @@ function Change({ accounts = [], currencies = [], canMutate }) {
             <table className="tbl num" style={{ minWidth: 720 }}>
               <thead><tr><th>Date</th><th>Réf.</th><th className="r">Vendu</th><th></th><th className="r">Reçu</th><th className="r">Taux</th><th className="r">Frais</th><th>État</th><th></th></tr></thead>
               <tbody>{list.map((r) => (
-                <tr key={r.id} style={r.status === "reversed" ? { opacity: 0.5, textDecoration: "line-through" } : undefined}>
-                  <td>{String(r.date || "").slice(0, 10)}</td>
+                <tr key={r.id} onClick={() => setOpenEx(r)} title="Voir le détail" style={{ cursor: "pointer", ...(r.status === "reversed" ? { opacity: 0.5, textDecoration: "line-through" } : {}) }}>
+                  <td>{fmtDate(r.date, "")}</td>
                   <td>{r.reference || r.note || "—"}</td>
                   <td className="r neg">{nf.format(Number(r.fromAmount || 0))} <span className="chip">{code(r.fromCurrencyId)}</span></td>
                   <td style={{ color: "var(--ink-500)" }}>→</td>
@@ -1567,13 +1665,14 @@ function Change({ accounts = [], currencies = [], canMutate }) {
                   <td className="r">{Number(r.rate || 0).toLocaleString("fr-FR", { maximumFractionDigits: 6 })}</td>
                   <td className="r">{Number(r.feeAmount || 0) > 0 ? `${nf.format(Number(r.feeAmount))} ${code(r.fromCurrencyId)}` : "—"}</td>
                   <td>{r.status === "reversed" ? <span className="chip">annulé</span> : <span className="chip" style={{ background: "var(--blue-100)", color: "var(--blue-600)" }}>comptabilisé</span>}</td>
-                  <td>{canMutate && r.status !== "reversed" && <button className="btn btn-ghost" style={{ padding: "4px 8px", fontSize: 12 }} onClick={() => reverse(r.id)}>Annuler</button>}</td>
+                  <td onClick={(ev) => ev.stopPropagation()}>{canMutate && r.status !== "reversed" && <button className="btn btn-ghost" style={{ padding: "4px 8px", fontSize: 12, minHeight: 44 }} onClick={() => reverse(r.id)}>Annuler</button>}</td>
                 </tr>
               ))}</tbody>
             </table>
           </div>
         </div>
       )}
+      {openEx && <ExchangeDetailModal exchange={openEx} code={code} onClose={() => setOpenEx(null)} />}
       {showNew && <ExchangeModal accounts={modalAccounts} currencies={currencies} exchanges={list} busy={busy} error={error}
         onSave={create} onClose={() => setShowNew(false)} />}
     </>
@@ -1771,6 +1870,8 @@ function Tresorerie({ canMutate }) {
   const [warn, setWarn] = React.useState("");
   const [q, setQ] = React.useState("");
   const [cancelFor, setCancelFor] = React.useState(null);
+  const [openEntry, setOpenEntry] = React.useState(null);
+  const [openAcct, setOpenAcct] = React.useState(null);
 
   const load = React.useCallback(() => {
     setLoadErr("");
@@ -1829,9 +1930,9 @@ function Tresorerie({ canMutate }) {
         : noData ? <EmptyState title="Aucun compte de trésorerie" detail="Les caisses, banques et mobile money de l'organisation s'afficheront ici." icon="landmark" />
         : (
           <>
-            <TreasuryBlock title="Caisse centrale" hint="Cash — caisse par défaut de toutes les activités" accts={central} empty="Aucune caisse centrale." />
-            <TreasuryBlock title="Sous-caisses" hint="Espèces par activité" accts={subs} empty="Aucune sous-caisse. Utilisez « Nouvelle sous-caisse »." showRoutes />
-            <TreasuryBlock title="Banque & Mobile Money" accts={banks} empty="Aucun compte bancaire ou mobile money." />
+            <TreasuryBlock onOpen={setOpenAcct} title="Caisse centrale" hint="Cash — caisse par défaut de toutes les activités" accts={central} empty="Aucune caisse centrale." />
+            <TreasuryBlock onOpen={setOpenAcct} title="Sous-caisses" hint="Espèces par activité" accts={subs} empty="Aucune sous-caisse. Utilisez « Nouvelle sous-caisse »." showRoutes />
+            <TreasuryBlock onOpen={setOpenAcct} title="Banque & Mobile Money" accts={banks} empty="Aucun compte bancaire ou mobile money." />
             <div className="card pad" style={{ marginBottom: 16 }}>
               <div className="section-head"><h3 className="font-display">Affectation des activités</h3><span className="tiny">Caisse qui reçoit les espèces de chaque activité</span></div>
               <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))" }}>
@@ -1852,13 +1953,13 @@ function Tresorerie({ canMutate }) {
                   {moves.map((m) => {
                     const rev = m.status === "reversed";
                     return (
-                      <div key={`${m.sourceModule}-${m.id}`} style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--border-1, #eee)", opacity: rev ? 0.55 : 1 }}>
+                      <div key={`${m.sourceModule}-${m.id}`} onClick={() => setOpenEntry(m.id)} title="Voir le détail" style={{ cursor: "pointer", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderTop: "1px solid var(--border-1, #eee)", opacity: rev ? 0.55 : 1 }}>
                         <div style={{ minWidth: 0, flex: "1 1 200px" }}>
-                          <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{m.sourceModule === "treasury_contribution" ? "Apport" : "Transfert"} · {String(m.date || "").slice(0, 10)} {rev && <span className="chip">annulé</span>}</div>
+                          <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{m.sourceModule === "treasury_contribution" ? "Apport" : "Transfert"} · {fmtDate(m.date, "")} {rev && <span className="chip">annulé</span>}</div>
                           <div className="tiny muted" style={{ overflowWrap: "anywhere" }}>{m.particulars}</div>
                         </div>
                         <div className="num" style={{ fontWeight: 600 }}>{fmtExact(String(m.totalDebit ?? "0"))} <span className="chip">{moveCur(m)}</span></div>
-                        {canMutate && !rev && m.reversalOfId == null && <button type="button" className="btn btn-ghost" style={tbtn} onClick={() => { setError(""); setCancelFor(m); }}>Annuler</button>}
+                        {canMutate && !rev && m.reversalOfId == null && <button type="button" className="btn btn-ghost" style={tbtn} onClick={(ev) => { ev.stopPropagation(); setError(""); setCancelFor(m); }}>Annuler</button>}
                       </div>
                     );
                   })}
@@ -1867,6 +1968,8 @@ function Tresorerie({ canMutate }) {
             </div>
           </>
         )}
+      {openEntry != null && <EntryDetailModal entryId={openEntry} onClose={() => setOpenEntry(null)} />}
+      {openAcct && <AccountLedgerModal accountId={openAcct.id} title={openAcct.name} onClose={() => setOpenAcct(null)} />}
       {modal === "contribution" && <TreasuryMoveModal kind="contribution" accts={list} curs={curs} busy={busy} error={error} onClose={() => setModal(null)}
         onSave={(f) => run(() => api.treasuryContribution(f), () => { setModal(null); notify("Apport enregistré."); })} />}
       {modal === "transfer" && <TreasuryMoveModal kind="transfer" accts={list} curs={curs} busy={busy} error={error} onClose={() => setModal(null)}
@@ -1879,14 +1982,14 @@ function Tresorerie({ canMutate }) {
   );
 }
 
-function TreasuryBlock({ title, hint, accts, empty, showRoutes }) {
+function TreasuryBlock({ title, hint, accts, empty, showRoutes, onOpen }) {
   return (
     <div style={{ marginBottom: 16 }}>
       <div className="section-head"><h3 className="font-display">{title}</h3>{hint && <span className="tiny">{hint}</span>}</div>
       {!accts.length ? <div className="card pad muted">{empty}</div> : (
         <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))" }}>
           {accts.map((a) => (
-            <div key={a.id} className="card pad">
+            <div key={a.id} className="card pad" style={{ cursor: onOpen ? "pointer" : undefined }} title="Voir les écritures du compte" onClick={() => onOpen && onOpen({ id: a.id, name: a.name })}>
               <div style={{ fontWeight: 700, marginBottom: 6, overflowWrap: "anywhere" }}>{a.name}</div>
               <BalLines list={a.balances} />
               {showRoutes && (
@@ -1969,7 +2072,7 @@ function CancelMoveModal({ move, busy, error, onClose, onSave }) {
   return (
     <div className="modal-scrim" role="dialog" aria-modal="true">
       <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={submit}>
-        <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{String(move.date || "").slice(0, 10)} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{fmtDate(move.date, "")} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ display: "grid", gap: 12 }}>
           <TField label="Motif (obligatoire)"><input style={tinp} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></TField>
           <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 44, fontSize: 13 }}><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} style={{ width: 22, height: 22 }} /> Je confirme l'annulation (contre-passation comptable).</label>
@@ -2253,6 +2356,7 @@ function Budget() {
   const [accounts, setAccounts] = React.useState([]);
   const [currencies, setCurrencies] = React.useState([]);
   const [defCur, setDefCur] = React.useState("");
+  const [openAcct, setOpenAcct] = React.useState(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -2352,6 +2456,9 @@ function Budget() {
       {(budgets || []).map((b) => {
         const st = statuses[b.id];
         const lines = (st && st.lines) || [];
+        // Devise du budget depuis la DB (repli : devise par défaut de l'app).
+        const bc = currencies.find((c) => String(c.currencyId ?? c.id) === String(b.currencyId));
+        const bcode = bc ? (cleanCurrencySymbol(bc) || bc.currencyCode) : CUR;
         return (
           <div className="card pad" key={b.id} style={{ marginBottom: 16 }}>
             <div className="section-head"><h3 className="font-display">{b.name}</h3><span className="tiny">{b.fiscalYear || b.period || ""}</span></div>
@@ -2362,10 +2469,10 @@ function Budget() {
               const pct = allocated > 0 ? Math.min(100, Math.round((consumed / allocated) * 100)) : 0;
               const warn = pct >= 90;
               return (
-                <div key={i} style={{ marginBottom: 16, fontSize: 13 }}>
+                <div key={i} style={{ marginBottom: 16, fontSize: 13, cursor: l.accountId ? "pointer" : undefined, minHeight: 44 }} title="Voir les écritures du compte" onClick={() => l.accountId && setOpenAcct({ id: l.accountId, name: l.label || l.name || `Compte #${l.accountId}`, cur: bc ? (bc.currencyCode || "") : "" })}>
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
                     <span style={{ fontWeight: 500 }}>{l.label || l.name || `Ligne ${i + 1}`}</span>
-                    <span className="num" style={warn ? { color: "var(--rose-600)" } : { color: "var(--ink-500)" }}>{fmt(consumed)} / {fmt(allocated)} {CUR} · {pct}%</span>
+                    <span className="num" style={warn ? { color: "var(--rose-600)" } : { color: "var(--ink-500)" }}>{fmt(consumed)} / {fmt(allocated)} {bcode} · {pct}%</span>
                   </div>
                   <div className="bar"><span style={{ width: `${pct}%`, background: warn ? "var(--rose-500)" : undefined }} /></div>
                 </div>
@@ -2374,6 +2481,7 @@ function Budget() {
           </div>
         );
       })}
+      {openAcct && <AccountLedgerModal accountId={openAcct.id} title={openAcct.name} currencyCode={openAcct.cur} onClose={() => setOpenAcct(null)} />}
       {newBudgetModal}
     </>
   );
@@ -2718,6 +2826,7 @@ function Achats({ canMutate }) {
   const [info, setInfo] = React.useState(null);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [openInv, setOpenInv] = React.useState(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -2776,15 +2885,15 @@ function Achats({ canMutate }) {
             <thead><tr><th>Date</th><th>Pièce</th><th>Fournisseur</th><th className="r">Total</th><th className="r">Reste dû</th><th className="r">Action</th></tr></thead>
             <tbody>
               {page.shown.map((r) => (
-                <tr key={r.id}>
-                  <td>{String(r.date || "").slice(0, 10)}</td>
+                <tr key={r.id} style={{ cursor: "pointer" }} title="Voir le détail" onClick={() => setOpenInv(r.id)}>
+                  <td>{fmtDate(r.date, "")}</td>
                   <td className="muted">{r.invoiceMemoNo || `#${r.id}`}</td>
                   <td style={{ fontWeight: 500 }}>{r.supplierName || `Fournisseur #${r.supplierId}`}</td>
                   <td className="r">{mc(Number(r.totalAmount || 0), r)}</td>
                   <td className={`r ${Number(r.dueAmount) > 0 ? "neg" : "pos"}`}>{mc(Number(r.dueAmount || 0), r)}</td>
-                  <td className="r">
+                  <td className="r" onClick={(ev) => ev.stopPropagation()}>
                     {canMutate
-                      ? <button className="btn-sm grad-accent" disabled={busy} onClick={() => approve(r.id)}>Approuver</button>
+                      ? <button className="btn-sm grad-accent" style={{ minHeight: 44 }} disabled={busy} onClick={() => approve(r.id)}>Approuver</button>
                       : <span className="muted tiny">lecture seule</span>}
                   </td>
                 </tr>
@@ -2795,6 +2904,7 @@ function Achats({ canMutate }) {
           </table>
         </div>
         <ShowMore page={page} />
+        {openInv != null && <PurchaseInvoiceModal invoiceId={openInv} onClose={() => setOpenInv(null)} />}
         <p className="tiny muted" style={{ marginTop: 10 }}>Module gaté (sourceModule « purchase ») : l'approbation déclenche la comptabilisation de l'écriture différée via le workflow.</p>
       </div>
     </>
@@ -2916,6 +3026,9 @@ function Stock() {
 /* ── États financiers ──────────────────────────────────────────────────── */
 function Etats({ is, bs, tb, curFilter = "" }) {
   const [tab, setTab] = React.useState("resultat");
+  const [acct, setAcct] = React.useState(null);
+  // Drill-down : clic sur un compte -> ses écritures -> détail d'écriture.
+  const drill = (r) => ({ onClick: () => setAcct({ id: r.id, name: r.subAccount || r.account, cur: r.currencyCode || "" }), style: { cursor: "pointer" }, title: "Voir les écritures du compte" });
   const tabs = [["resultat", "Compte de résultat"], ["bilan", "Bilan"], ["balance", "Balance"], ["flux", "Flux de trésorerie"]];
   // États réels depuis le grand livre moderne.
   // Filtre devise global (SIFA, sans conversion) : on restreint chaque liste du rapport
@@ -2966,15 +3079,16 @@ function Etats({ is, bs, tb, curFilter = "" }) {
   return (
     <>
       <PageHead eyebrow="Depuis le grand livre" title="États financiers" action="Exporter (CSV)" actionIcon="download" onAction={exportCurrent} ghost />
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
       <div className="segtabs">{tabs.map(([id, lbl]) => <button key={id} className={`segtab ${tab === id ? "active grad-accent" : ""}`} onClick={() => setTab(id)}>{lbl}</button>)}</div>
 
       {tab === "resultat" && (
         hasLiveIs ? <div className="card pad" style={{ maxWidth: 680 }}>
           <h3 className="block-title font-display">Compte de résultat</h3>
           <div className="stmt num">
-            {liveIs.revenue.map((r) => <div className="ln" key={`r${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span className="pos">{mc(r.amount, r)}</span></div>)}
+            {liveIs.revenue.map((r) => <div className="ln" {...drill(r)} key={`r${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span className="pos">{mc(r.amount, r)}</span></div>)}
             <div className="ln bold"><span>Total produits</span><span className="pos"><ByCur list={liveIs.revenueByCurrency} /></span></div>
-            {liveIs.expenses.map((r) => <div className="ln" key={`e${r.id}-${r.currencyId ?? "x"}`} style={{ marginTop: 0 }}><span className="muted">{r.subAccount || r.account}</span><span className="neg">{mc(r.amount, r)}</span></div>)}
+            {liveIs.expenses.map((r) => <div className="ln" {...drill(r)} key={`e${r.id}-${r.currencyId ?? "x"}`} style={{ marginTop: 0, cursor: "pointer" }}><span className="muted">{r.subAccount || r.account}</span><span className="neg">{mc(r.amount, r)}</span></div>)}
             <div className="ln bold"><span>Total charges</span><span className="neg"><ByCur list={liveIs.expensesByCurrency} /></span></div>
             <div className="ln total" style={{ background: "var(--emerald-50)" }}><span style={{ color: "var(--emerald-800)" }}>Résultat (par devise)</span><span><ByCur list={netByCurrency(liveIs.revenueByCurrency, liveIs.expensesByCurrency)} /></span></div>
           </div>
@@ -2988,15 +3102,15 @@ function Etats({ is, bs, tb, curFilter = "" }) {
             <div>
               <div className="tiny" style={{ textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 4 }}>Actif</div>
               <div className="stmt num">
-                {liveBs.assets.map((r) => <div className="ln" key={`a${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>)}
+                {liveBs.assets.map((r) => <div className="ln" {...drill(r)} key={`a${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>)}
                 <div className="ln total" style={{ background: "var(--blue-50)" }}><span style={{ color: "var(--blue-800)" }}>Total Actif</span><span><ByCur list={liveBs.assetsByCurrency} /></span></div>
               </div>
             </div>
             <div>
               <div className="tiny" style={{ textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 4 }}>Passif + Capitaux propres</div>
               <div className="stmt num">
-                {[...liveBs.liabilities.map((r) => <div className="ln" key={`l${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>),
-                  ...liveBs.equity.map((r) => <div className="ln" key={`eq${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>)]}
+                {[...liveBs.liabilities.map((r) => <div className="ln" {...drill(r)} key={`l${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>),
+                  ...liveBs.equity.map((r) => <div className="ln" {...drill(r)} key={`eq${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>)]}
                 <div className="ln total" style={{ background: "var(--blue-50)" }}><span style={{ color: "var(--blue-800)" }}>Total Passif + CP</span><span><ByCur list={sumByCurrency(liveBs.liabilitiesByCurrency, liveBs.equityByCurrency)} /></span></div>
               </div>
             </div>
@@ -3017,7 +3131,7 @@ function Etats({ is, bs, tb, curFilter = "" }) {
               <thead><tr><th>Compte</th><th>Intitulé</th><th className="r">Solde débit</th><th className="r">Solde crédit</th></tr></thead>
               <tbody>
                 {[...(liveTb.debits || []).map((r) => ({ ...r, debit: r.balance, credit: null })), ...(liveTb.credits || []).map((r) => ({ ...r, debit: null, credit: Math.abs(r.balance) }))].map((r) => (
-                  <tr key={`${r.id}-${r.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{r.id}</td><td style={{ fontVariantNumeric: "normal" }}>{r.subAccount || r.account}</td><td className="r">{r.debit ? `${r.currencyCode || ""} ${nf.format(r.debit)}`.trim() : <span className="muted">—</span>}</td><td className="r">{r.credit ? `${r.currencyCode || ""} ${nf.format(r.credit)}`.trim() : <span className="muted">—</span>}</td></tr>
+                  <tr {...drill(r)} key={`${r.id}-${r.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{r.id}</td><td style={{ fontVariantNumeric: "normal" }}>{r.subAccount || r.account}</td><td className="r">{r.debit ? `${r.currencyCode || ""} ${nf.format(r.debit)}`.trim() : <span className="muted">—</span>}</td><td className="r">{r.credit ? `${r.currencyCode || ""} ${nf.format(r.credit)}`.trim() : <span className="muted">—</span>}</td></tr>
                 ))}
               </tbody>
               <tfoot>

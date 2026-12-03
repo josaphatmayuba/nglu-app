@@ -19,13 +19,25 @@ import {
   DecisionDto,
   SubmitWorkflowDto,
 } from "./dto/workflow.dto";
+import { PendingApprovalsService } from "./pending-approvals.service";
 import { WorkflowService } from "./workflow.service";
 
 @ApiTags("workflow")
 @Controller("workflow")
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class WorkflowController {
-  constructor(private readonly workflow: WorkflowService) {}
+  constructor(
+    private readonly workflow: WorkflowService,
+    private readonly pendingApprovals: PendingApprovalsService,
+  ) {}
+
+  @ApiOperation({ summary: "File d'approbation enrichie (libelle, montant+devise, bien, lignes d'ecriture)" })
+  @ApiOkResponse({ description: "Instances detaillees" })
+  @Permissions("readAll-transaction")
+  @Get("pending-details")
+  pendingDetails(@CurrentOrg() orgId: number, @Query("status") status?: string) {
+    return this.pendingApprovals.list(orgId, status || "pending");
+  }
 
   @ApiOperation({ summary: "Liste des definitions de workflow" })
   @ApiOkResponse({ description: "Workflows" })

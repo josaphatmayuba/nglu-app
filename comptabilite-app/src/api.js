@@ -64,8 +64,9 @@ export const api = {
   // ── Grand livre moderne (partie double) ──────────────────────────────
   ledgerEntries: (params) => jsonFetch(withQuery("/ledger", params)),
   ledgerEntry: (id) => jsonFetch(`/ledger/${id}`),
+  ledgerEntryDetail: (id) => jsonFetch(`/ledger/${id}/detail`),
   ledgerBalances: (params) => jsonFetch(withQuery("/ledger/balances", params)),
-  ledgerAccount: (accountId) => jsonFetch(`/ledger/account/${accountId}`),
+  ledgerAccount: (accountId, params) => jsonFetch(withQuery(`/ledger/account/${accountId}`, params)),
   ledgerTrialBalance: (params) => jsonFetch(withQuery("/ledger/trial-balance", params)),
   ledgerIncomeStatement: (params) => jsonFetch(withQuery("/ledger/income-statement", params)),
   ledgerBalanceSheet: (params) => jsonFetch(withQuery("/ledger/balance-sheet", params)),
@@ -97,6 +98,7 @@ export const api = {
   // ── Approbations (gate + workflow) ───────────────────────────────────
   approvalRequirements: () => jsonFetch("/ledger/approval-requirements"),
   setApprovalRequirement: (body) => jsonFetch("/ledger/approval-requirements", { method: "POST", body: JSON.stringify(body) }),
+  pendingApprovalDetails: () => jsonFetch("/workflow/pending-details?status=pending"),
   pendingApprovals: () => jsonFetch("/workflow/instances?status=pending"),
   approveInstance: (id, comment) => jsonFetch(`/workflow/instances/${id}/approve`, { method: "POST", body: JSON.stringify({ comment }) }),
   rejectInstance: (id, comment) => jsonFetch(`/workflow/instances/${id}/reject`, { method: "POST", body: JSON.stringify({ comment }) }),
@@ -126,6 +128,7 @@ export const api = {
 
   // ── Achats / Factures fournisseurs (purchase-invoices) ───────────────
   purchaseInvoices: () => jsonFetch("/purchase-invoice"),
+  purchaseInvoice: (id) => jsonFetch(`/purchase-invoice/${encodeURIComponent(id)}`),
   purchaseInvoicesInfo: () => jsonFetch("/purchase-invoice?query=info"),
   approvePurchaseInvoice: (id, comment) => jsonFetch(`/purchase-invoice/${id}/approve`, { method: "POST", body: JSON.stringify({ comment }) }),
 
