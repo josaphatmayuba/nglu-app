@@ -812,8 +812,11 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;background
       const n = nextDue.get(l.id);
       const ledger = overdue.ledger.get(l.id);
       const o = overdue.byLease.get(l.id);
+      const awaitingSignature = overdue.unsigned.has(l.id);
       return {
         ...l,
+        // Contrat non signe : « Contrat en attente de signature », rien n est exige (loyer prevu = information).
+        contractSigned: !awaitingSignature,
         isOverdue: o?.isOverdue ?? false,
         overdueDueDate: o?.overdueDueDate ?? null,
         overdueDays: o?.overdueDays ?? 0,
@@ -851,7 +854,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;background
       // echeances a venir / en retard (status 'pending'), que le front separe.
       // La caution n'y figure pas : elle vit dans real_estate_security_deposits
       // et n'est pas un loyer.
-      payments: payments.map((p) => ({
+      payments: payments.filter((p) => !(overdue.unsigned.has(Number(p.leaseId)) && p.status !== "paid")).map((p) => ({
         ...p,
         ...paymentOverdueFields(p.status, p.paymentDate, overdue.today, overdue.graceDays),
       })),

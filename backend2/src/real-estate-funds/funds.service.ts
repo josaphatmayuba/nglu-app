@@ -15,8 +15,11 @@ import {
   realEstateFundProperties,
   realEstateProperties,
   realEstatePropertyFunds,
+  permissions,
+  rolePermissions,
   roles,
   subAccounts,
+  users,
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
@@ -47,7 +50,16 @@ export interface RecordMovementInput {
   paymentMethod?: string | null;
   note?: string | null;
   userId?: number | null;
+  /**
+   * Origine NON caisse de l argent verse au fonds (credit seulement) : lignes ajoutees a la MEME ecriture
+   * (debit debitAccountId / credit creditAccountId). Ex. caution affectee au syndic : debit Tenant Deposits /
+   * credit Caisse principale (l argent passe de la caisse de l org a la caisse du fonds).
+   */
+  fundingLines?: { debitAccountId: number; creditAccountId: number; debitLabel?: string; creditLabel?: string } | null;
 }
+
+/** Types de source des mouvements alimentes par les locataires (part syndic d un paiement ou d une caution). */
+export const TENANT_SYNDIC_SOURCE_TYPES = ["tenant_syndic", "deposit_syndic", "declaration_syndic", "counter_syndic"] as const;
 
 @Injectable()
 export class FundsService {
@@ -186,6 +198,69 @@ export class FundsService {
     return { treasuryId, counterpartId };
   }
 
+  /** Sous-caisse valide pour un fonds : sous-compte actif de l org, racine Asset, nom commencant par Caisse. */
+  private async assertCashSubAccount(tx: FundDb, subAccountId: number, orgId: number) {
+    const [row] = await tx
+      .select({ name: subAccounts.name, rootName: accounts.name })
+      .from(subAccounts)
+      .innerJoin(accounts, eq(accounts.id, subAccounts.accountId))
+      .where(and(eq(subAccounts.id, subAccountId), eq(subAccounts.organizationId, orgId), eq(subAccounts.status, "true")))
+      .limit(1);
+    if (!row) throw new NotFoundException("Sous-caisse introuvable.");
+    if (row.rootName !== "Asset") throw new BadRequestException("La caisse du fonds doit etre un compte d actif.");
+    if (!/^caisse/i.test(String(row.name ?? "").trim())) {
+      throw new BadRequestException("Le nom de la caisse du fonds doit commencer par Caisse (ex. Caisse syndic Montfleury).");
+    }
+  }
+
+  /** Le gestionnaire doit etre un utilisateur de l organisation dont le role porte create-syndicFund (ou role systeme). */
+  private async assertManagerUser(tx: FundDb, userId: number, orgId: number) {
+    const [u] = await tx
+      .select({ id: users.id, roleId: users.roleId })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.organizationId, orgId)))
+      .limit(1);
+    if (!u) throw new NotFoundException("Utilisateur introuvable dans cette organisation.");
+    const [role] = await tx.select({ isSystem: roles.isSystem }).from(roles).where(eq(roles.id, Number(u.roleId))).limit(1);
+    if (role?.isSystem === 1) return;
+    const perm = await tx
+      .select({ id: rolePermissions.id })
+      .from(rolePermissions)
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(eq(rolePermissions.roleId, Number(u.roleId)), eq(permissions.name, "create-syndicFund")))
+      .limit(1);
+    if (!perm.length) throw new BadRequestException("Cet utilisateur n a pas le role Gestionnaire syndic.");
+  }
+
+  /**
+   * Fonds syndic actif couvrant un bien (meme org). fundId fourni : verifie qu il couvre le bien.
+   * Sans fundId : le fonds unique du bien ; 0 ou plusieurs = 400 (choix explicite requis).
+   */
+  async fundForProperty(propertyId: number, orgId: number, fundId?: number | null) {
+    const funds = await this.db
+      .select()
+      .from(realEstatePropertyFunds)
+      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.isActive, 1)));
+    const links = await this.db
+      .select({ fundId: realEstateFundProperties.fundId })
+      .from(realEstateFundProperties)
+      .where(and(
+        eq(realEstateFundProperties.organizationId, orgId),
+        eq(realEstateFundProperties.propertyId, propertyId),
+        eq(realEstateFundProperties.isActive, 1),
+      ));
+    const linked = new Set(links.map((l) => Number(l.fundId)));
+    const covering = funds.filter((f) => (f.scope === "shared" ? linked.has(Number(f.id)) : Number(f.propertyId) === propertyId));
+    if (fundId != null) {
+      const f = covering.find((x) => Number(x.id) === Number(fundId));
+      if (!f) throw new BadRequestException("Ce fonds syndic ne couvre pas le bien du bail (ou est desactive / hors organisation).");
+      return f;
+    }
+    if (covering.length === 1) return covering[0];
+    if (!covering.length) throw new BadRequestException("Aucun fonds syndic actif pour le bien de ce bail : creez-le d abord.");
+    throw new BadRequestException("Plusieurs fonds syndic couvrent ce bien : precisez fundId.");
+  }
+
   // ------------------------------------------------------------------ fonds
 
   async list(orgId: number) {
@@ -199,8 +274,20 @@ export class FundsService {
       .select({ fundId: realEstateFundProperties.fundId, propertyId: realEstateFundProperties.propertyId })
       .from(realEstateFundProperties)
       .where(and(eq(realEstateFundProperties.organizationId, orgId), eq(realEstateFundProperties.isActive, 1)));
+    const managerIds = [...new Set(funds.map((f) => f.managerUserId).filter((x): x is number => x != null).map(Number))];
+    const mgrRows = managerIds.length
+      ? await this.db
+          .select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username })
+          .from(users)
+          .where(and(inArray(users.id, managerIds), eq(users.organizationId, orgId)))
+      : [];
+    const mgrName = (id: number | null) => {
+      const m = mgrRows.find((x) => Number(x.id) === Number(id));
+      return m ? ([m.firstName, m.lastName].filter(Boolean).join(" ") || m.username) : null;
+    };
     return funds.map((f) => ({
       ...f,
+      managerName: f.managerUserId == null ? null : mgrName(f.managerUserId),
       propertyIds:
         f.scope === "shared"
           ? links.filter((l) => Number(l.fundId) === f.id).map((l) => Number(l.propertyId))
@@ -288,6 +375,25 @@ export class FundsService {
           }
         }
         set.isActive = dto.isActive ? 1 : 0;
+      }
+      if (dto.managerUserId !== undefined) {
+        // 0 / null = retirer le gestionnaire ; sinon un seul compte, de la meme organisation, avec le droit de declarer.
+        if (!dto.managerUserId) set.managerUserId = null;
+        else {
+          await this.assertManagerUser(tx, Number(dto.managerUserId), orgId);
+          set.managerUserId = Number(dto.managerUserId);
+        }
+      }
+      if (dto.requireApproval !== undefined) set.requireApproval = dto.requireApproval ? 1 : 0;
+      if (dto.treasurySubAccountId !== undefined && Number(dto.treasurySubAccountId) !== Number(fund.treasurySubAccountId)) {
+        await this.assertCashSubAccount(tx, Number(dto.treasurySubAccountId), orgId);
+        const [used] = await tx
+          .select({ id: realEstateFundMovements.id })
+          .from(realEstateFundMovements)
+          .where(and(eq(realEstateFundMovements.fundId, fundId), eq(realEstateFundMovements.organizationId, orgId), eq(realEstateFundMovements.status, "true")))
+          .limit(1);
+        if (used) throw new BadRequestException("Le fonds a deja des mouvements : sa caisse ne peut plus changer.");
+        set.treasurySubAccountId = Number(dto.treasurySubAccountId);
       }
       if (Object.keys(set).length) {
         await tx
@@ -463,6 +569,9 @@ export class FundsService {
       }
     }
 
+    if (input.fundingLines && input.direction !== "credit") {
+      throw new BadRequestException("Lignes d origine reservees a un versement au fonds (credit).");
+    }
     if (input.direction === "debit" && fund.allowNegative !== 1) {
       const available = await this.currencyBalanceCents(tx, fund.id, orgId, input.currencyId);
       if (available - cents < ZERO) {
@@ -515,6 +624,12 @@ export class FundsService {
             amount: Number(amountStr),
             description: isCredit ? "Fonds syndic" : "Compte syndic",
           },
+          ...(input.fundingLines
+            ? [
+                { accountId: input.fundingLines.debitAccountId, side: "DEBIT" as const, amount: Number(amountStr), description: input.fundingLines.debitLabel ?? "Origine des fonds" },
+                { accountId: input.fundingLines.creditAccountId, side: "CREDIT" as const, amount: Number(amountStr), description: input.fundingLines.creditLabel ?? "Transfert vers le compte syndic" },
+              ]
+            : []),
         ],
       },
       orgId,

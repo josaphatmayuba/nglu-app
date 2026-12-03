@@ -37,7 +37,7 @@ const SIM_LEVERS = [
   { scope: "farmos", label: "Ventes élevage" },
 ];
 
-const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+const nf = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtSigned = (v) => (v > 0 ? "+" : "") + nf.format(Number(v || 0));
 
 function monthLabel(key) {

@@ -537,12 +537,20 @@ export class CreateRentPaymentDto {
   @ValidateNested({ each: true })
   @Type(() => AllocationItemDto)
   allocations?: AllocationItemDto[];
+
+  @ApiPropertyOptional({ example: 400, description: "Part syndic INCLUSE dans amount (bail avec syndic) : versee au fonds syndic du batiment, jamais du loyer. Refus si superieure au syndic restant du." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  syndicAmount?: number;
 }
 
 // Confirmation d'une echeance 'pending' generee retroactivement : memes
 // champs que CreateRentPaymentDto mais sans leaseId (deja connu via l'ID
 // de la ligne pending a confirmer).
-export class ConfirmPendingPaymentDto extends OmitType(CreateRentPaymentDto, ["leaseId"] as const) {}
+export class ConfirmPendingPaymentDto extends OmitType(CreateRentPaymentDto, ["leaseId", "syndicAmount"] as const) {}
 
 // Refus du justificatif d'une echeance 'pending' : le motif est obligatoire,
 // il est montre au locataire (portail + SMS) pour qu'il puisse renvoyer.
@@ -572,6 +580,14 @@ export class AllocationPreviewDto {
   @ValidateNested({ each: true })
   @Type(() => AllocationItemDto)
   allocations?: AllocationItemDto[];
+
+  @ApiPropertyOptional({ example: 400, description: "Part syndic imposee ; absente = proposition (mois le plus ancien d abord, loyer puis syndic)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  syndicAmount?: number;
 }
 
 export class UpdatePaymentAllocationItemDto {
@@ -743,6 +759,14 @@ export class ReturnDepositDto {
   @IsOptional()
   @IsString()
   proofUrl?: string | null;
+
+  @ApiPropertyOptional({ example: 400, description: "Part de la retenue versee au fonds syndic (syndic impaye) ; reduit la part degats." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  syndicAmount?: number;
 }
 
 // Imputation de la caution detenue sur les loyers impayes (bail termine uniquement).
@@ -783,6 +807,14 @@ export class ApplyDepositToRentDto {
   @IsString()
   @MaxLength(2000)
   notes?: string | null;
+
+  @ApiPropertyOptional({ example: 400, description: "Part syndic prise sur la caution EN PLUS du montant loyer (amount)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  syndicAmount?: number;
 }
 
 /**
@@ -821,6 +853,14 @@ export class ReclassifyDepositRetentionDto {
   @IsString()
   @MaxLength(2000)
   notes?: string | null;
+
+  @ApiPropertyOptional({ example: 400, description: "Part de la retenue reclassee vers le fonds syndic (syndic impaye) en plus du montant loyer." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1e12)
+  syndicAmount?: number;
 }
 
 export class CreateMaintenanceDto {

@@ -53,6 +53,15 @@ export class ProjectsController {
     return this.projects.ledgerReport(id, orgId);
   }
 
+  @ApiOperation({ summary: "Ecritures (lignes) imputees a un projet, avec devise (org-scope)" })
+  @ApiOkResponse({ description: "Lignes d'ecriture du projet" })
+  @ApiParam({ name: "id", type: Number })
+  @Permissions("readAll-transaction")
+  @Get(":id/entries")
+  entries(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number) {
+    return this.projects.projectEntries(id, orgId);
+  }
+
   @ApiOperation({ summary: "Detail d'un projet" })
   @ApiOkResponse({ description: "Projet" })
   @ApiParam({ name: "id", type: Number })

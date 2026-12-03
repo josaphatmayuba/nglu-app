@@ -325,6 +325,46 @@ export class ProjectsService {
    * par sous-compte ET PAR DEVISE (principe SIFA : jamais de somme inter-devises),
    * filtres sur journal_entry_lines.project_id. Sert de base au rapport bailleur.
    */
+  /**
+   * Lignes d'ecriture imputees a un projet (org-scope), une ligne par ligne comptable,
+   * avec la devise de l'ecriture. Sert au drill-down projet -> ecritures -> detail.
+   * Montants renvoyes tels que stockes (decimal 2 chiffres, jamais convertis ni additionnes).
+   */
+  async projectEntries(projectId: number, orgId: number) {
+    await this.findOne(projectId, orgId); // 404 si le projet n'est pas de cette organisation
+    const rows = await this.db
+      .select({
+        lineId: journalEntryLines.id,
+        entryId: journalEntries.id,
+        date: journalEntries.date,
+        reference: journalEntries.reference,
+        particulars: journalEntries.particulars,
+        status: journalEntries.status,
+        sourceModule: journalEntries.sourceModule,
+        side: journalEntryLines.side,
+        amount: journalEntryLines.amount,
+        accountId: journalEntryLines.accountId,
+        subAccount: subAccounts.name,
+        accountType: accounts.type,
+        currencyId: journalEntries.currencyId,
+        currencyCode: currencies.currencyCode,
+      })
+      .from(journalEntryLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+      .leftJoin(subAccounts, eq(subAccounts.id, journalEntryLines.accountId))
+      .leftJoin(accounts, eq(accounts.id, subAccounts.accountId))
+      .leftJoin(currencies, eq(currencies.id, journalEntries.currencyId))
+      .where(
+        and(
+          eq(journalEntryLines.organizationId, orgId),
+          eq(journalEntries.organizationId, orgId),
+          eq(journalEntryLines.projectId, projectId),
+        ),
+      )
+      .orderBy(desc(journalEntries.date), desc(journalEntries.id), journalEntryLines.id);
+    return { projectId, lines: rows };
+  }
+
   async ledgerReport(projectId: number, orgId: number) {
     try {
       await this.ensureMaintenanceProjects(orgId);

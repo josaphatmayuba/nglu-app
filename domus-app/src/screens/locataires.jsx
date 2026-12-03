@@ -183,6 +183,8 @@ function FormerDebtSection({ tenant }) {
 }
 
 function leaseDueLabel(activeLease) {
+  // Contrat non signe : aucune echeance exigee.
+  if (activeLease?.contractSigned === false) return "—";
   // En retard : afficher la 1ere echeance impayee (overdueDueDate), pas
   // nextInvoiceDate qui peut deja pointer sur une echeance future (avance par
   // total paye, sans rapprochement mois par mois cote backend).

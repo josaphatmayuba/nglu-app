@@ -40,7 +40,7 @@ export function symbolFor(currencyId, currencies, fallback) {
   return (c && cleanCurrencySymbol(c)) || fallback;
 }
 
-const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+const nf = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const fmt = (v) => nf.format(Number(v || 0));
 // Montant + devise (ex. "1 250 000 CDF").
 export const money = (v, sym) => `${fmt(v)}${sym ? " " + sym : ""}`;

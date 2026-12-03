@@ -82,7 +82,7 @@ const expenseInput = (over: any = {}) => ({
 });
 
 describe("charge payee par un fonds syndic", () => {
-  it("debite le fonds (meme transaction) et credite le passif Fonds syndic, sans caisse", async () => {
+  it("debite le fonds (meme transaction), AUCUNE charge au resultat de l org ni sortie de caisse", async () => {
     const { service, svc, ledger, funds } = makePm();
     await service.createPropertyExpense(expenseInput() as any, ORG, 9);
     expect(funds.recordMovement).toHaveBeenCalledTimes(1);
@@ -97,8 +97,11 @@ describe("charge payee par un fonds syndic", () => {
       propertyId: 1,
       paymentMethod: "cash",
     });
-    const lines = ledger.post.mock.calls[0][0].lines;
-    expect(lines.find((l: any) => l.side === "CREDIT").accountId).toBe(COUNTERPART);
+    // Nature de la depense conservee sur le mouvement (tracabilite).
+    expect(funds.recordMovement.mock.calls[0][1].note).toBe("[common_electricity] Electricite parties communes");
+    // Seul le mouvement du fonds est comptabilise (debit Fonds syndic / credit caisse du fonds) : pas d ecriture charge.
+    expect(ledger.post).not.toHaveBeenCalled();
+    expect(svc.getOrCreateExpenseSubAccount).not.toHaveBeenCalled();
     expect(svc.resolveTreasuryAccount).not.toHaveBeenCalled();
   });
 
@@ -163,7 +166,7 @@ describe("versement de maintenance paid_by=syndic", () => {
     return ctx;
   }
 
-  it("debite le fonds, saute le journal de caisse legacy, credite le passif Fonds syndic", async () => {
+  it("debite le fonds, saute le journal de caisse legacy, AUCUNE charge Maintenance au resultat de l org", async () => {
     const { svc, inserts, ledger, funds } = setup();
     await svc.recordMaintenanceCostPayment(cost(), pay, ORG, 9);
     expect(funds.recordMovement).toHaveBeenCalledTimes(1);
@@ -178,7 +181,8 @@ describe("versement de maintenance paid_by=syndic", () => {
     });
     // 1 seul INSERT : le versement. Pas de ligne transactions (caisse legacy).
     expect(inserts).toHaveLength(1);
-    expect(ledger.post.mock.calls[0][0].lines.find((l: any) => l.side === "CREDIT").accountId).toBe(COUNTERPART);
+    expect(funds.recordMovement.mock.calls[0][1].note).toBe("[maintenance/service] Plomberie");
+    expect(ledger.post).not.toHaveBeenCalled();
   });
 
   it("owner_kept : comportement actuel (caisse legacy + tresorerie, aucun mouvement)", async () => {

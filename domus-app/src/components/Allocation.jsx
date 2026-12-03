@@ -45,7 +45,8 @@ function AmountInput({ symbol, ...props }) {
   );
 }
 
-export function AllocationBlock({ lease, amount, paymentDate, symbol, onChange }) {
+// syndicAmount : part syndic imposee par le formulaire (null = proposition du serveur) ; l'imputation loyer porte sur le reste.
+export function AllocationBlock({ lease, amount, paymentDate, symbol, onChange, syndicAmount = null }) {
   const [dues, setDues] = useState(() => activeDues(lease));
   const [loadErr, setLoadErr] = useState(null);
   const [mode, setMode] = useState("auto");
@@ -82,6 +83,7 @@ export function AllocationBlock({ lease, amount, paymentDate, symbol, onChange }
       try {
         const body = { amount, paymentDate, ...(lease.currencyId ? { currencyId: Number(lease.currencyId) } : {}) };
         if (mode === "manual") body.allocations = manualAllocs;
+        if (syndicAmount != null) body.syndicAmount = syndicAmount;
         const r = await api.allocationPreview(lease.id, body);
         if (my === seq.current) { setPreview(r); setErr(null); setPreviewing(false); }
       } catch (e) {
@@ -89,7 +91,7 @@ export function AllocationBlock({ lease, amount, paymentDate, symbol, onChange }
       }
     }, 400);
     return () => clearTimeout(h);
-  }, [lease.id, lease.currencyId, amount, amountOk, paymentDate, mode, manualAllocs, retry]);
+  }, [lease.id, lease.currencyId, amount, amountOk, paymentDate, mode, manualAllocs, retry, syndicAmount]);
 
   // Remonte le choix au formulaire.
   useEffect(() => {

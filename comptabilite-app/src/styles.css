@@ -284,3 +284,13 @@ table.tbl tfoot td { padding: 11px 10px; border-top: 2px solid var(--ink-200); f
 /* Bouton d'action de page : placé sous les KPI, à droite de la barre de recherche */
 .page-action { margin-left: auto; }
 @media (max-width: 960px) { .searchbar .page-action, .card .page-action { min-height: 44px; } }
+
+/* Cases à cocher : zone tactile >= 44x44 (le label entier est cliquable) */
+.chk-hit { display: flex; align-items: center; justify-content: center; min-width: 48px; min-height: 48px; cursor: pointer; }
+.chk-row { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.chk-hit input[type="checkbox"], .chk-row input[type="checkbox"] { width: 24px; height: 24px; flex: none; accent-color: var(--accent-600, #0f766e); cursor: pointer; }
+.chk-row input[type="checkbox"]:disabled { cursor: not-allowed; }
+/* Mobile / tactile : boutons secondaires et onglets >= 44 px */
+@media (pointer: coarse), (max-width: 640px) {
+  .btn-sm, .segtab, .icon-btn { min-height: 44px; min-width: 44px; }
+}

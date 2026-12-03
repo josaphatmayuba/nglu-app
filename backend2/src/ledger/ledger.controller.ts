@@ -28,6 +28,7 @@ import {
   TreasuryContributionDto,
   TreasuryTransferDto,
 } from "./dto/ledger.dto";
+import { EntryDetailService } from "./entry-detail.service";
 import { ExchangeService } from "./exchange.service";
 import { LedgerService } from "./ledger.service";
 import { TreasuryService } from "./treasury.service";
@@ -40,6 +41,7 @@ export class LedgerController {
     private readonly ledger: LedgerService,
     private readonly exchange: ExchangeService,
     private readonly treasury: TreasuryService,
+    private readonly entryDetail: EntryDetailService,
   ) {}
 
   @ApiOperation({ summary: "Comptabilise une ecriture en partie double" })
@@ -372,6 +374,14 @@ export class LedgerController {
     @CurrentUserId() userId: number,
   ) {
     return this.exchange.reverse(id, body.reason, orgId, userId);
+  }
+
+  @ApiOperation({ summary: "Detail enrichi d'une ecriture (comptes, devise, source, liens, approbation)" })
+  @ApiParam({ name: "id", type: Number })
+  @Permissions("read-transaction")
+  @Get(":id/detail")
+  entryDetailView(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentRoleId() roleId: number) {
+    return this.entryDetail.detail(id, orgId, roleId);
   }
 
   @ApiOperation({ summary: "Detail d'une ecriture (header + lignes)" })

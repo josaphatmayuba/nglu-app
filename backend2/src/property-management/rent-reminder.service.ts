@@ -19,6 +19,7 @@ import { TenantPortalService } from "./tenant-portal.service";
 import { joinRecipientNames, LeaseRecipient, OwnerNotificationsService } from "./owner-notifications.service";
 import { loadFlaggedDueStates, loadLeaseOverdueAmount, readOverdueGraceDays, resolveCurrencySymbol, type LeaseDueState } from "./lease-overdue";
 import { isLeaseFlagged } from "./lease-allocation";
+import { loadSignedLeaseIds } from "./lease-contract-signed";
 import { loadEndedLeaseBalances, loadLastReminders, FORMER_DEBT_STATUS } from "./former-debt";
 import { formatDateOnly, parseDateOnly } from "./lease-schedule";
 import { escapeHtmlText } from "./notification-utils";
@@ -181,7 +182,7 @@ export class RentReminderService {
     const companyPhone = ((company?.phone as string | null) || "").trim();
     const contactLine = companyPhone ? ` au ${companyPhone}` : "";
 
-    const rows = await this.db
+    const candidateRows = await this.db
       .select({
         leaseId: realEstateLeases.id,
         organizationId: realEstateLeases.organizationId,
@@ -223,6 +224,9 @@ export class RentReminderService {
           scope ? eq(realEstateLeases.organizationId, scope.orgId) : undefined,
         ),
       );
+    // Contrat non signe : AUCUNE relance (le bail n exige rien au locataire tant qu il n a pas signe).
+    const signedIds = await loadSignedLeaseIds(this.db, candidateRows.map((l) => Number(l.leaseId)));
+    const rows = candidateRows.filter((l) => signedIds.has(Number(l.leaseId)));
 
     const recipientsMap = await this.recipientsByLease(rows);
     // Baux flagges : etat impute charge par organisation (aucune requete si aucun bail flagge).
@@ -481,7 +485,7 @@ export class RentReminderService {
 
     // Baux actifs dont la fin tombe dans la fenetre [aujourd'hui, +noticeDays].
     // Les baux sans date de fin (duree indeterminee) sont exclus par isNotNull.
-    const rows = await this.db
+    const expiryCandidates = await this.db
       .select({
         leaseId: realEstateLeases.id,
         organizationId: realEstateLeases.organizationId,
@@ -509,6 +513,9 @@ export class RentReminderService {
           sql`NOT EXISTS (SELECT 1 FROM real_estate_lease_scheduled_terminations st WHERE st.lease_id = ${realEstateLeases.id} AND st.status = 'scheduled')`,
         ),
       );
+    // Contrat non signe : aucun avis d echeance de bail.
+    const signedExpiry = await loadSignedLeaseIds(this.db, expiryCandidates.map((l) => Number(l.leaseId)));
+    const rows = expiryCandidates.filter((l) => signedExpiry.has(Number(l.leaseId)));
 
     const recipientsMap = await this.recipientsByLease(rows);
     let sent = 0;

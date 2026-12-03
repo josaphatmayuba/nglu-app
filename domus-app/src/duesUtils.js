@@ -162,3 +162,15 @@ export function monthAmounts(dueFrise, i, rent) {
   const full = Number(rent) || 0;
   return { amount, paid: r2(d.amountPaid), prorata: full > 0 && amount > 0.005 && amount < full - 0.005, hasDue: true };
 }
+
+// Montants d'un mois pour un bail historique (sans echeances backend) : echeance du mois
+// (periodAmounts[i] ou loyer), deja paye (paiements cumules imputes d'abord aux mois les plus
+// anciens) et reste du mois. cumDue(i) = cumul exigible jusqu'au mois i inclus.
+export function legacyMonthAmounts({ index, rent, periodAmounts = null, totalPaid = 0, cumDue }) {
+  const full = Number(rent) || 0;
+  const amount = r2(periodAmounts?.[index] ?? full);
+  const before = index > 0 ? Number(cumDue(index - 1)) || 0 : 0;
+  const paid = r2(Math.min(amount, Math.max(0, (Number(totalPaid) || 0) - before)));
+  const rest = r2(Math.max(0, amount - paid));
+  return { amount, paid, rest, prorata: full > 0 && amount > 0.005 && amount < full - 0.005 };
+}

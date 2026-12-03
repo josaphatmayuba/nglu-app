@@ -41,6 +41,7 @@ import { ApiError, Loading } from "./dashboard.jsx";
 import { Autocomplete } from "../components/Autocomplete.jsx";
 import { SmsNotice, useConfirm, usePrompt, useSmsSend, useToast } from "../components/Dialog.jsx";
 import { ProofButton } from "../components/ProofModal.jsx";
+import { LeaseSyndicSection, SyndicOptionalField } from "../components/Syndic.jsx";
 import { takeLeasePrefill } from "./reservationPrefill.js";
 import { MAX_UPLOAD_BYTES, UploadProgress, useUploadSuccess, useUploads } from "../uploads/uploadManager.jsx";
 import { InspectionComparison, InspectionLauncher, LeaseInspectionsSection } from "./etatDesLieux.jsx";
@@ -438,9 +439,11 @@ export function Baux({ go } = {}) {
                   <strong className={info.variant === "expired" ? "" : ""}>
                     {money(lease.rentAmount, lease.currencySymbol || "$")}<span>/mois</span>
                   </strong>
-                  <small className={info.variant === "expired" ? "muted" : info.isOverdue ? "danger" : "success"}>
-                    {info.variant !== "expired" && !info.isOverdue && <Check size={13} />}
-                    {info.terminated
+                  <small className={lease.contractSigned === false || info.variant === "expired" ? "muted" : info.isOverdue ? "danger" : "success"}>
+                    {info.variant !== "expired" && !info.isOverdue && lease.contractSigned !== false && <Check size={13} />}
+                    {lease.contractSigned === false
+                      ? t("Contrat non signé : rien n'est dû")
+                      : info.terminated
                       ? `${t("Bail résilié")}${lease.terminationDate ? ` · ${fmtDate(parseDomusDate(lease.terminationDate))}` : ""}${info.unpaidCount > 0 ? ` · ${info.unpaidCount} ${info.unpaidCount > 1 ? t("impayés") : t("impayé")}` : ""}`
                       : info.variant === "expired"
                       ? "Bail terminé"
@@ -815,6 +818,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
   const [rentOverride, setRentOverride] = useState(""); // vide = automatique (impayés d'abord)
   const [payable, setPayable] = useState("");
   const [payableLabel, setPayableLabel] = useState("");
+  const [syndic, setSyndic] = useState(""); // part de la retenue versee au fonds syndic (optionnel)
   const [split, setSplit] = useState(null);
   const [splitErr, setSplitErr] = useState("");
   const [notes, setNotes] = useState("");
@@ -844,6 +848,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
     returnDate: date, deductionAmount: dedNum,
     ...(rentOverride !== "" ? { rentAmount: Number(rentOverride) || 0 } : {}),
     ...(Number(payable) > 0 ? { payableAmount: Number(payable) } : {}),
+    ...(Number(syndic) > 0 ? { syndicAmount: Number(syndic) } : {}),
   });
 
   // Répartition de la retenue (aperçu serveur, lecture seule) : l'API fait foi.
@@ -857,7 +862,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
     }, 300);
     return () => { alive = false; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, lease?.id, dedNum, rentOverride, payable, date]);
+  }, [mode, lease?.id, dedNum, rentOverride, payable, syndic, date]);
 
   const submit = async () => {
     if (busy) return;
@@ -876,6 +881,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
           returnMethod: method, notes: notes || null,
           ...(rentOverride !== "" ? { rentAmount: Number(rentOverride) || 0 } : {}),
           ...(Number(payable) > 0 ? { payableAmount: Number(payable), payableLabel: payableLabel || null } : {}),
+          ...(Number(syndic) > 0 ? { syndicAmount: Number(syndic) } : {}),
         }, proofFile);
         onDone(`Caution restituée (${fmtWithCurrency(res?.split?.returnedAmount ?? refund, symbol)})`);
       }
@@ -972,6 +978,7 @@ export function DepositModal({ state, onClose, onDone, onChanged }) {
                       <input type="number" min="0" step="0.01" style={{ minHeight: 44 }} value={rentOverride}
                         placeholder={String(split.rentAmount)} onChange={(e) => setRentOverride(e.target.value)} /></label>
                   )}
+                  <SyndicOptionalField lease={lease} symbol={symbol} value={syndic} onChange={setSyndic} disabled={busy} />
                   <div className="domus-property-form-grid">
                     <label className="immo-field"><span>À payer plus tard{symbol ? ` (${symbol})` : ""}</span>
                       <input type="number" min="0" step="0.01" style={{ minHeight: 44 }} value={payable} onChange={(e) => setPayable(e.target.value)} placeholder="0" /></label>
@@ -1048,6 +1055,7 @@ function DepositRentApply({ lease, deposit, symbol, available, onApplied }) {
   const [checked, setChecked] = useState([]);
   const [amount, setAmount] = useState("");
   const [notify, setNotify] = useState(true);
+  const [syndic, setSyndic] = useState(""); // part syndic optionnelle, EN PLUS du montant loyer
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [err, setErr] = useState("");
@@ -1106,6 +1114,7 @@ function DepositRentApply({ lease, deposit, symbol, available, onApplied }) {
         applicationDate: todayISO(),
         allocationMode: manual ? "manual" : "auto",
         notifyTenant: Boolean(notify && hasPhone),
+        ...(Number(syndic) > 0 ? { syndicAmount: Number(syndic) } : {}),
         ...(manual ? { allocations: lines.map((l) => ({ dueId: l.dueId, amount: l.amount })) } : {}),
       };
       const res = await api.applyDepositToRent(lease.id, body);
@@ -1116,6 +1125,7 @@ function DepositRentApply({ lease, deposit, symbol, available, onApplied }) {
       const smsInfo = res?.sms?.requested ? (res.sms.sent > 0 ? " · SMS envoyé" : " · SMS non envoyé") : "";
       setOkMsg(`${fmtWithCurrency(amountNum, symbol)} imputé sur les loyers${smsInfo}${res?.replayed ? " (déjà enregistré)" : ""}.`);
       onApplied?.(res);
+      setSyndic("");
       await load(true);
     } catch (e) {
       setErr(APPLY_ERRORS[e?.code] || e?.message || String(e));
@@ -1177,6 +1187,8 @@ function DepositRentApply({ lease, deposit, symbol, available, onApplied }) {
         <input type="number" inputMode="decimal" min="0" step="0.01" max={cap} value={amount} style={tap}
           onChange={(e) => setAmount(e.target.value)} disabled={busy} aria-invalid={!valid} /></label>
       {!valid && String(amount) !== "" && Number(amount) !== 0 && <small className="api-error">Montant invalide : 2 décimales au plus, ne dépasse pas {fmtWithCurrency(cap, symbol)}.</small>}
+
+      <SyndicOptionalField lease={lease} symbol={symbol} value={syndic} onChange={setSyndic} disabled={busy} />
 
       <label style={{ display: "flex", alignItems: "center", gap: 10, ...tap }}>
         <input type="checkbox" checked={notify && hasPhone} disabled={!hasPhone || busy} onChange={(e) => setNotify(e.target.checked)} style={{ width: 22, height: 22 }} />
@@ -1581,6 +1593,7 @@ function LeaseDetailModal({ lease, info, contract, onClose, go }) {
     ["Loyer", `${moneyExact(lease.rentAmount, lease.currencySymbol || "$")}/mois`],
     [t("Dépôt"), moneyExact(lease.securityDeposit || 0, lease.currencySymbol || "$")],
     ["Statut", info.statusText],
+    ...(lease.contractSigned === false ? [[t("Contrat"), t("Non signé : en attente de signature, rien n'est dû")]] : []),
     ...(info.terminated
       ? [
           [t("Date de résiliation"), fmtDate(lease.terminationDate ? parseDomusDate(lease.terminationDate) : null)],
@@ -1747,6 +1760,7 @@ function LeaseDetailModal({ lease, info, contract, onClose, go }) {
           <span className="muted signed-scan-hint">{t("PDF de plusieurs pages recommandé")}</span>
           </>)}
         </div>
+        <LeaseSyndicSection lease={lease} />
         <LeaseInspectionsSection lease={lease} />
         {go && (
           <div className="domus-detail-actions">

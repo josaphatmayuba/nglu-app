@@ -15,6 +15,7 @@ import {
   roundMoney,
 } from "./lease-schedule";
 import { dueStatusOf, isLeaseFlagged } from "./lease-allocation";
+import { isContractGated, loadUnsignedLeaseIds } from "./lease-contract-signed";
 import {
   computeLeaseNextDue,
   computeLeaseTotalDue,
@@ -383,6 +384,23 @@ export interface LeaseOverdueEntry {
   next: LeaseNextDue | null;
   /** Bail flagge : etat impute par echeance + nb d'echeances ouvertes. */
   ledger?: LeaseDueState & { openDueCount: number };
+  /** Contrat non signe : rien n est du ni en retard (etat neutre), le locataire n est pas relance. */
+  contractUnsigned?: boolean;
+}
+
+/** Etat neutre d un bail dont le contrat n est pas signe : zero echeance, zero retard, zero reste a payer. */
+export function unsignedOverdueEntry(l: { id: number; allocationLedgerAt?: unknown }, graceDays: number): LeaseOverdueEntry {
+  const stats: LeaseOverdueStats = {
+    lateCount: 0, unpaidCount: 0, dueCount: 0, lateRatio: 0, isOverdue: false, overdueDueDate: null,
+    severeLateCount: 0, recentSevereLateCount: 0, recentDueCount: 0, onTimeStreak: 0, overdueAmount: 0, graceDueAmount: 0,
+    overdueDays: 0, graceDays,
+  };
+  return {
+    stats,
+    next: null,
+    contractUnsigned: true,
+    ...(isLeaseFlagged(l as any) ? { ledger: { flagged: true, dues: [], credit: 0, totalDue: 0, overdueCount: 0, openDueCount: 0 } } : {}),
+  };
 }
 
 /**
@@ -399,6 +417,13 @@ export async function loadOverdueByLease(
   const out = new Map<number, LeaseOverdueEntry>();
   if (!leases.length) return out;
   const todayStr = formatDateOnly(today);
+  // Contrat non signe : etat neutre (aucune echeance due, aucun retard), sans calcul.
+  const unsigned = await loadUnsignedLeaseIds(db, leases);
+  if (unsigned.size) {
+    for (const l of leases) if (unsigned.has(l.id)) out.set(l.id, unsignedOverdueEntry(l, graceDays));
+    leases = leases.filter((l) => !unsigned.has(l.id));
+    if (!leases.length) return out;
+  }
   const flaggedLeases = leases.filter((l) => isLeaseFlagged(l));
   if (flaggedLeases.length) {
     const states = await loadFlaggedDueStates(db, orgId, flaggedLeases, today, graceDays);
@@ -490,7 +515,7 @@ export async function loadPortalOverdueByLease(
   db: Database,
   orgId: number,
   leases: LeaseForOverdue[],
-): Promise<{ graceDays: number; today: Date; byLease: Map<number, PortalLeaseOverdue>; nextDue: Map<number, LeaseNextDue>; ledger: Map<number, LeaseDueState & { openDueCount: number }> }> {
+): Promise<{ graceDays: number; today: Date; byLease: Map<number, PortalLeaseOverdue>; nextDue: Map<number, LeaseNextDue>; ledger: Map<number, LeaseDueState & { openDueCount: number }>; unsigned: Set<number> }> {
   const graceDays = await readOverdueGraceDays(db, orgId);
   const today = parseDateOnly(formatDateOnly(new Date()));
   const entries = await loadOverdueByLease(db, orgId, graceDays, leases, today);
@@ -498,8 +523,16 @@ export async function loadPortalOverdueByLease(
   const nextDue = new Map<number, LeaseNextDue>();
   const ledger = new Map<number, LeaseDueState & { openDueCount: number }>();
   const todayStr = formatDateOnly(today);
+  const unsigned = new Set<number>();
   for (const l of leases) {
     const e = entries.get(l.id);
+    if (e?.contractUnsigned) {
+      // Contrat non signe : aucune prochaine echeance exigee ; le loyer prevu reste lisible via rentAmount.
+      unsigned.add(l.id);
+      nextDue.set(l.id, { rentProrationEnabled: !!l.rentProrationEnabled, nextDueDate: null, nextDueAmount: 0, isProratedNext: false });
+      if (e.ledger) ledger.set(l.id, e.ledger);
+      continue;
+    }
     nextDue.set(l.id, e?.next ?? computeLeaseNextDue(l, [], 2, todayStr));
     if (e?.ledger) ledger.set(l.id, e.ledger);
   }
@@ -512,7 +545,7 @@ export async function loadPortalOverdueByLease(
       graceDays,
     });
   }
-  return { graceDays, today, byLease, nextDue, ledger };
+  return { graceDays, today, byLease, nextDue, ledger, unsigned };
 }
 
 /** Champs additifs par paiement : seules les echeances 'pending' peuvent etre en retard. */
@@ -615,6 +648,10 @@ export async function loadLeaseTotalDue(
   currencySymbol?: string | null,
   now: Date = new Date(),
 ): Promise<{ value: number; text: string }> {
+  // Contrat non signe : rien n est du.
+  if (isContractGated(lease) && (await loadUnsignedLeaseIds(db, [lease])).has(lease.id)) {
+    return { value: 0, text: formatMoneyFr(0, currencySymbol) };
+  }
   if (isLeaseFlagged(lease)) {
     const graceDays = await readOverdueGraceDays(db, orgId);
     const today = parseDateOnly(formatDateOnly(now));

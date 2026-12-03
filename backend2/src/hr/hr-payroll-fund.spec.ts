@@ -25,7 +25,7 @@ function build(opts: { payroll: any; affected?: number; recordMovement?: jest.Mo
 const validated = { id: 7, status: "validated", fundId: 5, currencyId: 2, netSalary: 100.5, period: "2026-11" };
 
 describe("HR paie payee par un fonds syndic", () => {
-  it("avec fonds : mouvement debit sourceType payroll + ecriture charge/Fonds syndic", async () => {
+  it("avec fonds : mouvement debit sourceType payroll, AUCUNE charge Salary au resultat de l org", async () => {
     const { svc, funds, ledger, db } = build({ payroll: validated });
     await svc.markPayrollPaid(7, 3, 1, "bank");
     expect(db.transaction).toHaveBeenCalledTimes(1);
@@ -33,12 +33,9 @@ describe("HR paie payee par un fonds syndic", () => {
       expect.anything(),
       expect.objectContaining({ fundId: 5, orgId: 1, direction: "debit", amount: 100.5, currencyId: 2, sourceType: "payroll", sourceId: 7, propertyId: null, paymentMethod: "bank" }),
     );
-    const entry = ledger.post.mock.calls[0][0];
-    expect(entry.lines).toEqual([
-      expect.objectContaining({ accountId: 600, side: "DEBIT", amount: 100.5 }),
-      expect.objectContaining({ accountId: 700, side: "CREDIT", amount: 100.5 }),
-    ]);
-    expect(entry.idempotencyKey).toBe("payroll-fund:7");
+    expect(funds.recordMovement.mock.calls[0][1].note).toBe("[salaire] Paie 2026-11 - bulletin #7");
+    // L ecriture est celle du mouvement du fonds (FundsService) : plus d ecriture Salary / Fonds syndic.
+    expect(ledger.post).not.toHaveBeenCalled();
   });
 
   it("sans fonds : aucun mouvement de fonds ; la sortie de caisse passe par payroll_paid (cf. hr-payroll-paid.spec)", async () => {

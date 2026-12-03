@@ -1387,11 +1387,16 @@ export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", 
   treasurySubAccountId: bigint("treasury_sub_account_id", { mode: "number" }),
   counterpartSubAccountId: bigint("counterpart_sub_account_id", { mode: "number" }),
   allowNegative: tinyint("allow_negative").default(0).notNull(),
+  // Gestionnaire syndic du fonds (migration 0348) ; une personne peut gerer plusieurs fonds.
+  managerUserId: bigint("manager_user_id", { mode: "number" }),
+  // Declarations du gestionnaire soumises a approbation (migration 0348).
+  requireApproval: tinyint("require_approval").default(1).notNull(),
   isActive: tinyint("is_active").default(1).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 }, (t) => ({
   orgPropertyIdx: index("idx_repf_org_property").on(t.organizationId, t.propertyId),
+  managerIdx: index("idx_repf_manager").on(t.managerUserId),
 }));
 
 // Biens rattaches a un fonds commun (migration 0344). Desactivation logique via is_active.
@@ -1410,7 +1415,7 @@ export const realEstateFundProperties = mysqlTable("real_estate_fund_properties"
 
 // Mouvements d un fonds (migration 0344). Solde = SUM(credit) - SUM(debit) par currency_id, status 'true'.
 // direction : credit | debit. source_type : lease_fee_payment | property_expense | maintenance_payment |
-// payroll | opening | owner_deposit | adjustment. Annulation logique : status 'false' + voided_*.
+// payroll | opening | owner_deposit | adjustment | tenant_syndic | deposit_syndic (0348). Annulation logique : status 'false' + voided_*.
 export const realEstateFundMovements = mysqlTable("real_estate_fund_movements", {
   id: serial("id").primaryKey(),
   organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
@@ -1429,6 +1434,8 @@ export const realEstateFundMovements = mysqlTable("real_estate_fund_movements", 
   voidedAt: timestamp("voided_at"),
   voidReason: varchar("void_reason", { length: 255 }),
   voidedBy: bigint("voided_by", { mode: "number" }),
+  approvedBy: bigint("approved_by", { mode: "number" }),
+  approvedAt: datetime("approved_at", { mode: "string" }),
   createdBy: bigint("created_by", { mode: "number" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
@@ -1436,6 +1443,32 @@ export const realEstateFundMovements = mysqlTable("real_estate_fund_movements", 
   sourceIdx: index("idx_refm_source").on(t.sourceType, t.sourceId, t.status),
   fundCurrencyStatusIdx: index("idx_refm_fund_currency_status").on(t.fundId, t.currencyId, t.status),
   orgFundDateIdx: index("idx_refm_org_fund_date").on(t.organizationId, t.fundId, t.movementDate),
+}));
+
+// Declarations du gestionnaire syndic (migration 0348), validees ou rejetees par l organisation.
+// kind : tenant_syndic | expense | staff_payment. status : pending | approved | rejected | voided.
+export const realEstateFundDeclarations = mysqlTable("real_estate_fund_declarations", {
+  id: serial("id").primaryKey(),
+  organizationId: bigint("organization_id", { mode: "number" }).default(1).notNull(),
+  fundId: bigint("fund_id", { mode: "number" }).notNull(),
+  propertyId: bigint("property_id", { mode: "number" }),
+  kind: varchar("kind", { length: 20 }).notNull(),
+  payloadJson: json("payload_json"),
+  amount: decimal("amount", { precision: 18, scale: 2 }).notNull(),
+  currencyId: bigint("currency_id", { mode: "number" }).notNull(),
+  declaredDate: date("declared_date", { mode: "string" }).notNull(),
+  proofUrl: varchar("proof_url", { length: 500 }),
+  status: varchar("status", { length: 20 }).default("pending").notNull(),
+  createdBy: bigint("created_by", { mode: "number" }),
+  reviewedBy: bigint("reviewed_by", { mode: "number" }),
+  reviewedAt: datetime("reviewed_at", { mode: "string" }),
+  reviewReason: varchar("review_reason", { length: 500 }),
+  resultSourceType: varchar("result_source_type", { length: 40 }),
+  resultSourceId: bigint("result_source_id", { mode: "number" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+}, (t) => ({
+  orgFundStatusIdx: index("idx_refd_org_fund_status").on(t.organizationId, t.fundId, t.status),
 }));
 
 // Autres frais du bail, librement nommes (syndic, nettoyage...), payes a part du loyer (migration 0341).
@@ -1448,6 +1481,8 @@ export const realEstateLeaseFees = mysqlTable("real_estate_lease_fees", {
   amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
   currencyId: bigint("currency_id", { mode: "number" }),
   frequency: varchar("frequency", { length: 20 }).default("monthly").notNull(),
+  // Nature du frais (migration 0348) : syndic | other. Le syndic n est jamais un revenu de l org.
+  kind: varchar("kind", { length: 20 }).default("other").notNull(),
   startDate: date("start_date", { mode: "string" }).notNull(),
   endDate: date("end_date", { mode: "string" }),
   fundId: bigint("fund_id", { mode: "number" }),
@@ -1472,12 +1507,16 @@ export const realEstateLeaseFeePayments = mysqlTable("real_estate_lease_fee_paym
   paidAt: date("paid_at", { mode: "string" }),
   paymentMethod: varchar("payment_method", { length: 50 }),
   journalEntryId: bigint("journal_entry_id", { mode: "number" }),
+  // Part syndic encaissee avec un paiement de loyer + mouvement du fonds (migration 0348).
+  rentPaymentId: bigint("rent_payment_id", { mode: "number" }),
+  fundMovementId: bigint("fund_movement_id", { mode: "number" }),
   status: varchar("status", { length: 20 }).default("pending").notNull(),
   createdBy: bigint("created_by", { mode: "number" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 }, (t) => ({
   leaseFeeDueIdx: index("idx_relfp_fee_due").on(t.leaseFeeId, t.dueDate),
+  rentPaymentIdx: index("idx_relfp_rent_payment").on(t.rentPaymentId),
 }));
 
 // Caution / dépôt de garantie : cycle complet (détenu → restitué) avec retenue.
