@@ -633,6 +633,43 @@ export const api = {
   depositApplyPreview: (leaseId, b) => post(`/leases/${leaseId}/deposit/apply-to-rent/preview`, b),
   applyDepositToRent: (leaseId, b) => post(`/leases/${leaseId}/deposit/apply-to-rent`, b),
 
+  // Syndic mensuel par bail (frais kind=syndic) : jamais du loyer, verse au fonds syndic du batiment.
+  leaseFees: (id) => get(`/leases/${id}/fees`),
+  createLeaseFee: (id, b) => post(`/leases/${id}/fees`, b),
+  updateLeaseFee: (id, feeId, b) => patch(`/leases/${id}/fees/${feeId}`, b),
+  leaseFeeDues: (id, asOf) => get(`/leases/${id}/fee-dues${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ""}`),
+
+  // Fonds syndic : espace gestionnaire + validation par l organisation.
+  syndicMe: () => get("/syndic/me"),
+  syndicFunds: () => get("/syndic/funds"),
+  syndicManagers: () => get("/syndic/managers"),
+  syndicFundMovements: (fundId, params = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") q.set(k, String(v)); });
+    const qs = q.toString();
+    return get(`/syndic/funds/${fundId}/movements${qs ? `?${qs}` : ""}`);
+  },
+  syndicFundTenants: (fundId) => get(`/syndic/funds/${fundId}/tenants`),
+  syndicFundSettings: (fundId, b) => patch(`/syndic/funds/${fundId}/settings`, b),
+  // Caisse du fonds (sous-compte Caisse ...) : PATCH /funds/:id (droit de gestion Domus).
+  updateFund: (fundId, b) => patch(`/funds/${fundId}`, b),
+  syndicDeclare: (fundId, fields, proofFile = null) => {
+    const form = new FormData();
+    Object.entries(fields || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") form.append(k, String(v)); });
+    if (proofFile) form.append("proof", proofFile);
+    return multipartFetch(`/syndic/funds/${fundId}/declarations`, form);
+  },
+  syndicDeclarations: ({ status, fundId } = {}) => {
+    const q = new URLSearchParams();
+    if (status) q.set("status", status);
+    if (fundId) q.set("fundId", String(fundId));
+    const qs = q.toString();
+    return get(`/syndic/declarations${qs ? `?${qs}` : ""}`);
+  },
+  syndicApprove: (id) => post(`/syndic/declarations/${id}/approve`, {}),
+  syndicReject: (id, reason) => post(`/syndic/declarations/${id}/reject`, { reason }),
+  syndicProofPath: (id) => `/syndic/declarations/${id}/proof`,
+
   // Réservations temporaires (type hôtel, tarif par jour, recette au check-out).
   reservations: () => get("/reservations"),
   reservation: (id) => get(`/reservations/${id}`),

@@ -15,8 +15,11 @@ import {
   realEstateFundProperties,
   realEstateProperties,
   realEstatePropertyFunds,
+  permissions,
+  rolePermissions,
   roles,
   subAccounts,
+  users,
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
@@ -56,7 +59,7 @@ export interface RecordMovementInput {
 }
 
 /** Types de source des mouvements alimentes par les locataires (part syndic d un paiement ou d une caution). */
-export const TENANT_SYNDIC_SOURCE_TYPES = ["tenant_syndic", "deposit_syndic"] as const;
+export const TENANT_SYNDIC_SOURCE_TYPES = ["tenant_syndic", "deposit_syndic", "declaration_syndic"] as const;
 
 @Injectable()
 export class FundsService {
@@ -210,6 +213,25 @@ export class FundsService {
     }
   }
 
+  /** Le gestionnaire doit etre un utilisateur de l organisation dont le role porte create-syndicFund (ou role systeme). */
+  private async assertManagerUser(tx: FundDb, userId: number, orgId: number) {
+    const [u] = await tx
+      .select({ id: users.id, roleId: users.roleId })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.organizationId, orgId)))
+      .limit(1);
+    if (!u) throw new NotFoundException("Utilisateur introuvable dans cette organisation.");
+    const [role] = await tx.select({ isSystem: roles.isSystem }).from(roles).where(eq(roles.id, Number(u.roleId))).limit(1);
+    if (role?.isSystem === 1) return;
+    const perm = await tx
+      .select({ id: rolePermissions.id })
+      .from(rolePermissions)
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(eq(rolePermissions.roleId, Number(u.roleId)), eq(permissions.name, "create-syndicFund")))
+      .limit(1);
+    if (!perm.length) throw new BadRequestException("Cet utilisateur n a pas le role Gestionnaire syndic.");
+  }
+
   /**
    * Fonds syndic actif couvrant un bien (meme org). fundId fourni : verifie qu il couvre le bien.
    * Sans fundId : le fonds unique du bien ; 0 ou plusieurs = 400 (choix explicite requis).
@@ -252,8 +274,20 @@ export class FundsService {
       .select({ fundId: realEstateFundProperties.fundId, propertyId: realEstateFundProperties.propertyId })
       .from(realEstateFundProperties)
       .where(and(eq(realEstateFundProperties.organizationId, orgId), eq(realEstateFundProperties.isActive, 1)));
+    const managerIds = [...new Set(funds.map((f) => f.managerUserId).filter((x): x is number => x != null).map(Number))];
+    const mgrRows = managerIds.length
+      ? await this.db
+          .select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username })
+          .from(users)
+          .where(and(inArray(users.id, managerIds), eq(users.organizationId, orgId)))
+      : [];
+    const mgrName = (id: number | null) => {
+      const m = mgrRows.find((x) => Number(x.id) === Number(id));
+      return m ? ([m.firstName, m.lastName].filter(Boolean).join(" ") || m.username) : null;
+    };
     return funds.map((f) => ({
       ...f,
+      managerName: f.managerUserId == null ? null : mgrName(f.managerUserId),
       propertyIds:
         f.scope === "shared"
           ? links.filter((l) => Number(l.fundId) === f.id).map((l) => Number(l.propertyId))
@@ -342,6 +376,15 @@ export class FundsService {
         }
         set.isActive = dto.isActive ? 1 : 0;
       }
+      if (dto.managerUserId !== undefined) {
+        // 0 / null = retirer le gestionnaire ; sinon un seul compte, de la meme organisation, avec le droit de declarer.
+        if (!dto.managerUserId) set.managerUserId = null;
+        else {
+          await this.assertManagerUser(tx, Number(dto.managerUserId), orgId);
+          set.managerUserId = Number(dto.managerUserId);
+        }
+      }
+      if (dto.requireApproval !== undefined) set.requireApproval = dto.requireApproval ? 1 : 0;
       if (dto.treasurySubAccountId !== undefined && Number(dto.treasurySubAccountId) !== Number(fund.treasurySubAccountId)) {
         await this.assertCashSubAccount(tx, Number(dto.treasurySubAccountId), orgId);
         const [used] = await tx

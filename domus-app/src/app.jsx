@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import {
   LayoutDashboard, Building, Building2, MapPin, Users, FileSignature, FileCheck2,
   UserPlus, Wallet, Smartphone, Megaphone, Wrench, UserRound, HardHat, Settings, Home, Menu, LogOut, CloudUpload, TrendingUp, BedDouble,
-  ShieldCheck, Receipt, Landmark, BarChart3, HandCoins,
+  ShieldCheck, Receipt, Landmark, BarChart3, HandCoins, Coins,
 } from "lucide-react";
 import { LoginScreen, useAuthToken, useAuthUser, clearToken } from "./auth.jsx";
 import { startRealtimeClient, stopRealtimeClient, useRealtimeStatus } from "./realtime.js";
 import { outboxCount } from "./outbox.js";
 import { t, useLang } from "./i18n.js";
-import { Dashboard } from "./screens/dashboard.jsx";
+import { Dashboard, Loading } from "./screens/dashboard.jsx";
 import { Biens } from "./screens/biens.jsx";
 import { CarteBiens } from "./screens/carte.jsx";
 import { Locataires } from "./screens/locataires.jsx";
@@ -30,6 +30,8 @@ import { Contrats } from "./screens/contrats.jsx";
 import { Onboarding } from "./screens/onboarding.jsx";
 import { Prescreening } from "./screens/prescreening.jsx";
 import { Forecast } from "./screens/forecast.jsx";
+import { FondsSyndic, SyndicManagerSpace } from "./screens/syndic.jsx";
+import { api } from "./api.js";
 import { TenantOnboardingPublic } from "./screens/onboarding-public.jsx";
 import { TenantPortalPublic } from "./screens/tenant-portal-public.jsx";
 import { TenantReceiptUpload } from "./screens/tenant-receipt-upload.jsx";
@@ -70,6 +72,7 @@ const NAV = [
     { key: "depenses", label: "Dépenses", icon: Receipt },
     { key: "hypotheque", label: "Hypothèque", icon: Landmark },
     { key: "prets", label: "Prêts", icon: HandCoins },
+    { key: "fonds-syndic", label: "Fonds syndic", icon: Coins, needs: "syndic" },
   ] },
   { sec: "Espace & config", items: [
     { key: "portail", label: "Espace locataire", icon: UserRound },
@@ -79,9 +82,12 @@ const NAV = [
 
 const TITLES = Object.fromEntries(NAV.flatMap((s) => s.items).map((i) => [i.key, i.label]));
 const DAILY = ["dashboard", "loyers", "locataires", "maintenance"];
-const MORE = ["previsionnel", "pnl", "baux", "reservations", "contrats", "prescreening", "onboarding", "carte", "proprietaires", "delegues", "communiques", "sous-traitants", "depenses", "hypotheque", "prets", "portail", "reglages"];
+const MORE = ["previsionnel", "pnl", "baux", "reservations", "contrats", "prescreening", "onboarding", "carte", "proprietaires", "delegues", "communiques", "sous-traitants", "depenses", "hypotheque", "prets", "fonds-syndic", "portail", "reglages"];
+// Entrees reservees : visibles seulement avec le droit syndic (readAll-syndicFund).
+const visibleItem = (item, me) => item.needs !== "syndic" || !!me?.canRead;
 
 const SCREENS = {
+  "fonds-syndic": (_nav, _device, me) => <FondsSyndic me={me} />,
   dashboard: (nav, device) => <Dashboard go={nav} device={device} />,
   previsionnel: () => <Forecast />,
   pnl: () => <Pnl />,
@@ -313,6 +319,15 @@ export default function App() {
   const realtimeOnline = useRealtimeStatus();
   const [lang, setLang] = useLang();
   const authUser = useAuthUser();
+  // Droits syndic (undefined = chargement, null = indisponible -> application complete). Un compte
+  // « Gestionnaire syndic » (managerOnly) ne voit QUE son espace Syndic.
+  const [syndicMe, setSyndicMe] = useState(undefined);
+  useEffect(() => {
+    if (!token) { setSyndicMe(undefined); return undefined; }
+    let live = true;
+    api.syndicMe().then((r) => { if (live) setSyndicMe(r || null); }).catch(() => { if (live) setSyndicMe(null); });
+    return () => { live = false; };
+  }, [token]);
 
   // Connexion temps réel maintenue tant qu'une session est ouverte.
   useEffect(() => {
@@ -331,6 +346,14 @@ export default function App() {
   if (publicReservationsKey !== null) return <PublicReservationsPage routeKey={publicReservationsKey} />;
 
   if (!token) return <LoginScreen />;
+  if (syndicMe === undefined) return <Loading />;
+  if (syndicMe?.managerOnly) {
+    return (
+      <DialogProvider>
+        <SyndicManagerSpace me={syndicMe} />
+      </DialogProvider>
+    );
+  }
 
   const go = (key) => {
     setView(key);
@@ -338,7 +361,7 @@ export default function App() {
     window.scrollTo(0, 0);
   };
 
-  const ScreenEl = (SCREENS[view] || SCREENS.dashboard)(go, device);
+  const ScreenEl = (SCREENS[view] || SCREENS.dashboard)(go, device, syndicMe);
 
   return (
     <DateRangeProvider>
@@ -353,7 +376,7 @@ export default function App() {
         {NAV.map((s) => (
           <div key={s.sec}>
             <div className="nav-sec">{t(s.sec)}</div>
-            {s.items.map((i) => {
+            {s.items.filter((i) => visibleItem(i, syndicMe)).map((i) => {
               const Icon = i.icon;
               return (
                 <button key={i.key} className={`navlink ${view === i.key ? "active" : ""}`} onClick={() => go(i.key)}>
@@ -425,7 +448,7 @@ export default function App() {
         <div className="panel">
           <div className="grip" />
           <div className="nav-sec" style={{ color: "var(--ink-400)" }}>{t("Tout le reste")}</div>
-          {MORE.map((k) => {
+          {MORE.filter((k) => visibleItem(NAV.flatMap((s) => s.items).find((i) => i.key === k), syndicMe)).map((k) => {
             const item = NAV.flatMap((s) => s.items).find((i) => i.key === k);
             const Icon = item.icon;
             return (

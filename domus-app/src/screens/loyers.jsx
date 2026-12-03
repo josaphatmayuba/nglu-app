@@ -8,6 +8,7 @@ import { getLang, t, tf } from "../i18n.js";
 import { filterLeases, filterPayments, parseDomusDate, useDateRange } from "../dateRange.jsx";
 import { daysPastDue, dueDateForMonth, friseKinds, leaseCardStatus } from "../overdue.js";
 import { AllocationBlock, PaymentAllocations, allocationPayload } from "../components/Allocation.jsx";
+import { SyndicSplit } from "../components/Syndic.jsx";
 import { allocationsOfPayment, cumulativeRemaining, dueRemaining, duesCardFields, graceUntilOf, isDuesLease, legacyLateDue, legacyMonthAmounts, monthAmounts } from "../duesUtils.js";
 import { groupAmountsByCurrency, money, moneyExact, normalizeCurrencyModule, paymentMethodRows, useApi } from "../data.js";
 import { useRealtimeReload } from "../realtime.js";
@@ -965,6 +966,7 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [alloc, setAlloc] = useState({ allocationMode: "auto" });
+  const [syn, setSyn] = useState(null); // part syndic (incluse dans le montant) ; null = bail sans syndic
   const dueLease = isDuesLease(card.lease);
   // Ancien bail (dette d'ancien locataire) : confirmation explicite + montants a 2 decimales exactes.
   const ended = card.lease?.status === "ended";
@@ -990,6 +992,7 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
         receivedBy: activeKey === "cash" ? (receivedBy.trim() || null) : null,
         ...(card.currencyId ? { currencyId: Number(card.currencyId) } : {}),
         ...(dueLease ? allocationPayload(alloc) : {}),
+        ...(syn?.syndicAmount > 0 ? { syndicAmount: syn.syndicAmount } : {}),
         ...(ended ? { confirmEndedLease: true } : {}),
       }, proofFile);
       onPaid(`Paiement de ${money(amountNum, card.symbol)} enregistré pour ${card.name}${created?.allocationWarning ? ` — ${typeof created.allocationWarning === "string" ? created.allocationWarning : created.allocationWarning.message || ""}` : ""}`);
@@ -1054,7 +1057,8 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
               {t("Rétablir le montant calculé")} · {money(Number(computedAmount), card.symbol)}
             </button>
           )}
-          {dueLease && <AllocationBlock lease={card.lease} amount={amountNum} paymentDate={today()} symbol={card.symbol} onChange={setAlloc} />}
+          <SyndicSplit lease={card.lease} amount={amountNum} paymentDate={today()} symbol={card.symbol} onChange={setSyn} />
+          {dueLease && <AllocationBlock lease={card.lease} amount={amountNum} paymentDate={today()} symbol={card.symbol} onChange={setAlloc} syndicAmount={syn?.override ? syn.syndicAmount : null} />}
           {fullBalance > 0 && Number(amount) > 0 && Number(amount) < fullBalance && !dueLease && (
             <p className="immo-quickpay-note">Paiement partiel — il restera {money(fullBalance - Number(amount), card.symbol)} à régler.</p>
           )}
@@ -2100,6 +2104,7 @@ export function Paiement({ go }) {
   const [err, setErr] = useState(null);
   const [rentBookBusy, setRentBookBusy] = useState(false);
   const [alloc, setAlloc] = useState({ allocationMode: "auto" });
+  const [syn, setSyn] = useState(null); // part syndic incluse dans le montant
   const toast = useToast();
 
   const lease = active.find((l) => String(l.id) === String(leaseId)) || null;
@@ -2173,6 +2178,7 @@ export function Paiement({ go }) {
         receivedBy: activeKey === "cash" ? (receivedBy.trim() || null) : null,
         ...(lease?.currencyId ? { currencyId: Number(lease.currencyId) } : {}),
         ...(isDuesLease(lease) ? allocationPayload(alloc) : {}),
+        ...(syn?.syndicAmount > 0 ? { syndicAmount: syn.syndicAmount } : {}),
       }, proofFile);
       setDone(payment || { amount: amountNum, method: methodMeta?.label });
       setStep(4);
@@ -2185,7 +2191,7 @@ export function Paiement({ go }) {
 
   const reset = () => {
     setStep(1); setLeaseId(null); setAmount(""); setMethod(null); setQ("");
-    setMobileNumber(""); setReceiptRef(genReceiptRef()); setReceivedBy(""); setProofFile(null); setDone(null); setErr(null);
+    setMobileNumber(""); setReceiptRef(genReceiptRef()); setReceivedBy(""); setProofFile(null); setDone(null); setErr(null); setSyn(null);
   };
 
   const symbol = lease?.currencySymbol || selCard?.symbol || "$";
@@ -2194,7 +2200,10 @@ export function Paiement({ go }) {
   const leaseUnit = lease ? [lease.propertyName, lease.unitName].filter(Boolean).join(" · ") || "—" : "—";
   const refLabel = methodMeta?.mobile ? "Numéro mobile money" : "N° de reçu";
   const refValue = methodMeta?.mobile ? mobileNumber : receiptRef;
-  const doneAmount = done?.amount ?? amountNum;
+  // Avec part syndic, le paiement enregistre ne porte que le loyer : la quittance affiche loyer et syndic separement.
+  const doneSyndic = Number(done?.syndic?.amount) || 0;
+  const doneRent = Number(done?.amount ?? amountNum);
+  const doneAmount = doneSyndic > 0 ? doneRent + doneSyndic : (done?.amount ?? amountNum);
   const doneRef = done?.reference || refValue;
   // Partage WhatsApp de l'accuse de reception (numero du locataire, s'il est connu).
   const waDigits = String(lease?.tenantPhone || "").replace(/\D/g, "");
@@ -2288,9 +2297,14 @@ export function Paiement({ go }) {
               <span style={{ position: "absolute", right: 14, top: "50%", transform: "translateY(-50%)", color: "var(--ink-500)", fontWeight: 600 }}>{symbol}</span>
             </div>
             {amount !== "" && !amountValid && <div style={{ color: "#dc2626", fontSize: 12, marginTop: 4 }}>Saisissez un montant supérieur à 0.</div>}
+            {amountValid && (
+              <div style={{ marginTop: 14 }}>
+                <SyndicSplit key={`syn-${lease.id}`} lease={lease} amount={amountNum} paymentDate={today()} symbol={symbol} onChange={setSyn} />
+              </div>
+            )}
             {isDuesLease(lease) && amountValid && (
               <div style={{ marginTop: 14 }}>
-                <AllocationBlock key={lease.id} lease={lease} amount={amountNum} paymentDate={today()} symbol={symbol} onChange={setAlloc} />
+                <AllocationBlock key={lease.id} lease={lease} amount={amountNum} paymentDate={today()} symbol={symbol} onChange={setAlloc} syndicAmount={syn?.override ? syn.syndicAmount : null} />
               </div>
             )}
             {amountChips.length > 1 && (
@@ -2433,6 +2447,8 @@ export function Paiement({ go }) {
                 <div className="eyebrow">Quittance de loyer</div>
                 <div className="kpi-value" style={{ fontSize: 28 }}>{fmt(doneAmount)}</div>
               </div>
+              {doneSyndic > 0 && <Line k="Loyer" v={fmt(doneRent)} />}
+              {doneSyndic > 0 && <Line k="Syndic" v={fmt(doneSyndic)} />}
               <Line k="Locataire" v={leaseName} />
               <Line k="Logement" v={leaseUnit} />
               <Line k="Moyen de paiement" v={methodMeta?.label || "—"} />

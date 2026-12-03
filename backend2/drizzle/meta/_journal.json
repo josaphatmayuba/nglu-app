@@ -2262,6 +2262,13 @@
       "when": 1784361600000,
       "tag": "0348_domus_lease_fee_syndic",
       "breakpoints": true
+    },
+    {
+      "idx": 323,
+      "version": "5",
+      "when": 1784448000000,
+      "tag": "0349_syndic_fund_permissions",
+      "breakpoints": true
     }
   ]
 }

@@ -47,6 +47,8 @@ export interface RecordSyndicInput {
   method?: string | null;
   /** Paiement de loyer porteur (part loyer) : cle d idempotence tenant_syndic:<id>. */
   rentPaymentId?: number | null;
+  /** Declaration du gestionnaire syndic approuvee : cle d idempotence declaration_syndic:<id> (sans paiement de loyer). */
+  declarationId?: number | null;
   userId?: number | null;
   note?: string | null;
   /** Argent ne venant pas directement du locataire (caution, retenue) : voir RecordMovementInput.fundingLines. */
@@ -327,8 +329,8 @@ export class LeaseSyndicService {
       } as any);
       ids.push(Number((res as any).insertId));
     }
-    const sourceType = input.rentPaymentId ? "tenant_syndic" : "deposit_syndic";
-    const sourceId = input.rentPaymentId ? Number(input.rentPaymentId) : ids[0];
+    const sourceType = input.rentPaymentId ? "tenant_syndic" : input.declarationId ? "declaration_syndic" : "deposit_syndic";
+    const sourceId = input.rentPaymentId ? Number(input.rentPaymentId) : input.declarationId ? Number(input.declarationId) : ids[0];
     const months = [...new Set(allocs.map((a) => a.month))].join(", ");
     const res = await funds.recordMovement(tx, {
       fundId,

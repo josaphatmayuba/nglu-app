@@ -72,6 +72,18 @@ export class UpdateFundDto {
   @IsInt()
   @Min(1)
   treasurySubAccountId?: number;
+
+  @ApiPropertyOptional({ description: "Gestionnaire syndic du fonds (1 seul ; 0/null = aucun). Compte utilisateur de la meme organisation avec le role Gestionnaire syndic." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  managerUserId?: number | null;
+
+  @ApiPropertyOptional({ description: "Les declarations du gestionnaire attendent l approbation (defaut oui)." })
+  @IsOptional()
+  @IsBoolean()
+  requireApproval?: boolean;
 }
 
 export class SetFundPropertiesDto {

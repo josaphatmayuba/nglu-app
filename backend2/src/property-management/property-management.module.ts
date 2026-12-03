@@ -33,6 +33,9 @@ import { LeaseScheduledTerminationService } from "./lease-scheduled-termination.
 import { RentReminderService } from "./rent-reminder.service";
 import { SyndicChargesController } from "./syndic-charges.controller";
 import { SyndicChargesService } from "./syndic-charges.service";
+import { SyndicDeclarationsService } from "./syndic-declarations.service";
+import { SyndicFundGuard } from "./syndic-fund.guard";
+import { SyndicManagerController } from "./syndic-manager.controller";
 import { TenantOnboardingPublicController } from "./tenant-onboarding-public.controller";
 import { TenantPortalPublicController } from "./tenant-portal-public.controller";
 import { TenantPortalService } from "./tenant-portal.service";
@@ -57,6 +60,7 @@ import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.servic
     AnnouncementsController,
     SyndicChargesController,
     LeaseFeesController,
+    SyndicManagerController,
   ],
   providers: [
     PropertyManagementService,
@@ -69,6 +73,8 @@ import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.servic
     RentReminderService,
     LeaseScheduledTerminationService,
     SyndicChargesService,
+    SyndicDeclarationsService,
+    SyndicFundGuard,
     TenantPortalService,
     OwnerPortalService,
     DelegatePortalService,
