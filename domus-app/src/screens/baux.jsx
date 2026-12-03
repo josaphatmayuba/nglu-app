@@ -439,9 +439,11 @@ export function Baux({ go } = {}) {
                   <strong className={info.variant === "expired" ? "" : ""}>
                     {money(lease.rentAmount, lease.currencySymbol || "$")}<span>/mois</span>
                   </strong>
-                  <small className={info.variant === "expired" ? "muted" : info.isOverdue ? "danger" : "success"}>
-                    {info.variant !== "expired" && !info.isOverdue && <Check size={13} />}
-                    {info.terminated
+                  <small className={lease.contractSigned === false || info.variant === "expired" ? "muted" : info.isOverdue ? "danger" : "success"}>
+                    {info.variant !== "expired" && !info.isOverdue && lease.contractSigned !== false && <Check size={13} />}
+                    {lease.contractSigned === false
+                      ? t("Contrat non signé : rien n'est dû")
+                      : info.terminated
                       ? `${t("Bail résilié")}${lease.terminationDate ? ` · ${fmtDate(parseDomusDate(lease.terminationDate))}` : ""}${info.unpaidCount > 0 ? ` · ${info.unpaidCount} ${info.unpaidCount > 1 ? t("impayés") : t("impayé")}` : ""}`
                       : info.variant === "expired"
                       ? "Bail terminé"
@@ -1591,6 +1593,7 @@ function LeaseDetailModal({ lease, info, contract, onClose, go }) {
     ["Loyer", `${moneyExact(lease.rentAmount, lease.currencySymbol || "$")}/mois`],
     [t("Dépôt"), moneyExact(lease.securityDeposit || 0, lease.currencySymbol || "$")],
     ["Statut", info.statusText],
+    ...(lease.contractSigned === false ? [[t("Contrat"), t("Non signé : en attente de signature, rien n'est dû")]] : []),
     ...(info.terminated
       ? [
           [t("Date de résiliation"), fmtDate(lease.terminationDate ? parseDomusDate(lease.terminationDate) : null)],

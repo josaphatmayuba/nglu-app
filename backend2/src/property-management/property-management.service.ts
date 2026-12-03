@@ -119,6 +119,7 @@ import { LeaseAllocationService, type ExplicitAllocation } from "./lease-allocat
 import { buildRentBookExtras } from "./rent-book-extras";
 import { isLeaseFlagged } from "./lease-allocation";
 import { LeaseSyndicService } from "./lease-syndic.service";
+import { isContractGated, isLeaseContractSigned } from "./lease-contract-signed";
 import { cents as syndicCents, money as syndicMoney, planSyndicSplit, type SyndicAllocation } from "./lease-syndic";
 import { planDepositApplication, monthsLabelFromLines, eligibleDues, type DepositDueInput } from "./deposit-rent-application";
 import { TenantPortalService } from "./tenant-portal.service";
@@ -6395,6 +6396,7 @@ export class PropertyManagementService implements OnModuleInit {
         tenantId: realEstateLeases.tenantId,
         propertyId: realEstateLeases.propertyId,
         reference: realEstateLeases.reference,
+        status: realEstateLeases.status,
         startDate: realEstateLeases.startDate,
         rentAmount: realEstateLeases.rentAmount,
         endDate: realEstateLeases.endDate,
@@ -6425,6 +6427,10 @@ export class PropertyManagementService implements OnModuleInit {
       .limit(1);
 
     if (!lease) throw new NotFoundException("Bail introuvable.");
+    // Contrat non signe : aucun preavis (le bail n exige rien au locataire).
+    if (isContractGated(lease) && !(await isLeaseContractSigned(this.db, leaseId))) {
+      throw new BadRequestException("Le contrat de ce bail n est pas signe : aucun preavis ne peut etre envoye.");
+    }
     lease.currencySymbol = await resolveCurrencySymbol(this.db, orgId, lease.currencySymbol);
 
     const { lines, graceDays, today, todayStr, decimals } = await this.noticeDueLines(lease, leaseId, orgId);
@@ -10418,6 +10424,21 @@ export class PropertyManagementService implements OnModuleInit {
       const { allocationLedgerAt: _ledgerAt, ...rowOut } = row as any;
       const r = row as any;
       const e = entries.get(row.id)!;
+      if (e.contractUnsigned) {
+        // Contrat non signe : aucun du / retard ; le loyer prevu reste en information (rentAmount).
+        return {
+          ...rowOut,
+          ...e.stats,
+          openDueCount: 0,
+          rentProrationEnabled: !!r.rentProrationEnabled,
+          nextDueDate: null,
+          nextDueAmount: 0,
+          isProratedNext: false,
+          allocationLedger: !!e.ledger,
+          contractSigned: false,
+          ...(e.ledger ? { dues: [], credit: 0, totalDue: 0 } : {}),
+        } as any;
+      }
       if (e.ledger) {
         const { openDueCount, dues, credit, totalDue } = e.ledger;
         return {
@@ -10489,6 +10510,10 @@ export class PropertyManagementService implements OnModuleInit {
   async leaseDues(leaseId: number, orgId: number, propertyScope: "all" | number[] = "all") {
     const lease = await this.getLeaseOrThrow(leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    // Contrat non signe : aucune echeance due (etat neutre), le bail n exige rien au locataire.
+    if (isContractGated(lease as any) && !(await isLeaseContractSigned(this.db, leaseId))) {
+      return { flagged: isLeaseFlagged(lease as any), dues: [], credit: 0, totalDue: 0, overdueCount: 0, contractUnsigned: true };
+    }
     return this.leaseAllocations.getLeaseDueState(leaseId, orgId);
   }
 

@@ -44,7 +44,11 @@ export function Dashboard({ go }) {
   // Impaye echu = « Retard » des cartes Loyers : echeances dont le delai de grace est
   // depasse (les mois encore dans la grace ne comptent pas).
   const allLeasePayments = (Array.isArray(data?.payments) ? data.payments : []).filter((p) => leaseIds.has(p.leaseId));
-  const overdueCards = buildLeaseCards(leases, allLeasePayments)
+  const builtCards = buildLeaseCards(leases, allLeasePayments);
+  // Contrat non signe : ni impaye echu ni echeance a venir (rien n'est exige au locataire).
+  const unsignedIds = new Set(builtCards.filter((c) => c.contractUnsigned).map((c) => c.lease?.id));
+  const overdueCards = builtCards
+    .filter((c) => !c.contractUnsigned)
     .map((c) => ({ currencyId: c.currencyId, currencySymbol: c.symbol, balance: cardFriseLateDue(c).lateDue.late }))
     .filter((c) => Number(c.balance) > 0.005);
   // Baux terminés : solde reste dû calculé côté API (plafonné à la sortie, après caution).
@@ -54,7 +58,7 @@ export function Dashboard({ go }) {
     }
   }
   const overdueRows = groupAmountsByCurrency(overdueCards, (c) => c.balance, fallbackSym);
-  const activeIds = new Set(activeLeases.map((l) => l.id));
+  const activeIds = new Set(activeLeases.filter((l) => !unsignedIds.has(l.id)).map((l) => l.id));
   const upcomingRows = groupAmountsByCurrency(
     splitRentPayments(allLeasePayments.filter((p) => activeIds.has(p.leaseId))).upcoming,
     (payment) => payment.amount, fallbackSym,

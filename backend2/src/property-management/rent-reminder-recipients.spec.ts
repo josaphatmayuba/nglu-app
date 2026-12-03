@@ -1,3 +1,10 @@
+// Contrat signe pour tous les baux de ce test (la regle « contrat non signe » est couverte par lease-contract-signed.spec).
+jest.mock("./lease-contract-signed", () => ({
+  ...jest.requireActual("./lease-contract-signed"),
+  loadSignedLeaseIds: async (_db: unknown, ids: number[]) => new Set(ids.map(Number)),
+  loadUnsignedLeaseIds: async () => new Set<number>(),
+  isLeaseContractSigned: async () => true,
+}));
 import { RentReminderService } from "./rent-reminder.service";
 import { OwnerNotificationsService } from "./owner-notifications.service";
 

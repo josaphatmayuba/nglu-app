@@ -200,6 +200,7 @@ export function buildLeaseCards(leases, payments, owing) {
           status: f.status,
           list,
           dueFrise: f,
+          contractUnsigned: l.contractSigned === false,
         };
       }
 
@@ -302,8 +303,12 @@ export function buildLeaseCards(leases, payments, owing) {
         && totalPaid + 0.005 >= Array.from({ length: elapsedPast }, (_, k) => (periodAmounts ? periodAmounts[k] : null) ?? rent).reduce((x, y) => x + y, 0)
         && (daysPastDue(dueDateForMonth(l.startDate, elapsedPast, isProrationLease(l)), now) ?? -1) < 0) status = "ok";
 
+      // Contrat non signe : rien n'est du ni en retard (le loyer prevu reste affiche en information).
+      const contractUnsigned = l.contractSigned === false;
+      if (contractUnsigned) { status = "ok"; balance = 0; credit = 0; monthsBehind = 0; monthsAhead = 0; totalDue = 0; monthsDue = 0; }
       return {
         lease: l,
+        contractUnsigned,
         name: tenantName(l),
         unit: [l.propertyName || l.propertyAddress, l.unitName].filter(Boolean).join(" · ") || null,
         rent: l.rentAmount,
@@ -413,6 +418,22 @@ export function cardFriseLateDue(card) {
     return { ...s, graceUntil };
   })();
   return { fixedTotal, totalMonths, prorata, frise, cumDue, lateDue };
+}
+
+// Contrat non signe : « Contrat en attente de signature », rien n'est exige ; loyer prevu et date d'entree en information.
+function UnsignedLeaseCard({ card }) {
+  const { lease, name, unit, rent, symbol } = card;
+  return (
+    <div className="card immo-pay-card" data-testid="unsigned-lease-card" style={{ padding: 14, display: "grid", gap: 6 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+        <strong>{name}</strong>
+        <span className="immo-pill warning">{t("Contrat non signé")}</span>
+      </div>
+      {unit && <div className="muted" style={{ fontSize: 12 }}>{unit}</div>}
+      <div className="muted" style={{ fontSize: 13 }}>{t("Contrat en attente de signature : rien n'est dû pour le moment.")}</div>
+      <div style={{ fontSize: 13 }}>{t("Loyer mensuel prévu")} : <strong>{money(rent, symbol)}</strong>{lease?.startDate ? " · " + t("entrée") + " " + String(lease.startDate).slice(0, 10) : ""}</div>
+    </div>
+  );
 }
 
 function TenantPayCard({ card, index, onPay, onConfirm, onReceipt, onGenerateMissing, generating = false, onDefaultNotice, noticing = false, onRemind, reminding = false, onChanged }) {
@@ -1828,7 +1849,9 @@ export function Loyers({ go }) {
           <div className="immo-empty"><Wallet size={28} /><h3>{t("Aucun résultat")}</h3><p>{tf(t("Aucun locataire ne correspond à « {q} »."), {q: query})}</p></div>
         ) : (
           <div className="immo-pay-grid">
-            {shownCards.map((c, i) => (
+            {shownCards.map((c, i) => c.contractUnsigned ? (
+              <UnsignedLeaseCard key={c.lease?.id ?? c.name} card={c} />
+            ) : (
               <TenantPayCard
                 key={c.lease?.id ?? c.name}
                 card={c}
@@ -2275,7 +2298,7 @@ export function Paiement({ go }) {
                     <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flex: "none" }}>
                       <span style={{ fontWeight: 700 }}>{money(c.rent, c.symbol)}<span className="muted" style={{ fontSize: 11, fontWeight: 400 }}> /mois</span></span>
                       <span className={`immo-pill ${meta.pill}`} style={{ fontSize: 11, padding: "2px 7px" }}>
-                        {c.balance > 0 && c.status !== "ok" ? `Reste ${money(c.balance, c.symbol)}` : meta.label}
+                        {c.contractUnsigned ? t("Contrat non signé") : c.balance > 0 && c.status !== "ok" ? `Reste ${money(c.balance, c.symbol)}` : meta.label}
                       </span>
                     </span>
                   </button>

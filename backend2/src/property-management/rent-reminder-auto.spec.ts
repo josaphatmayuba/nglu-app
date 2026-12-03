@@ -1,3 +1,11 @@
+// Contrat signe pour tous les baux de ce test (la regle « contrat non signe » est couverte par lease-contract-signed.spec).
+const mockContract = { unsigned: false };
+jest.mock("./lease-contract-signed", () => ({
+  ...jest.requireActual("./lease-contract-signed"),
+  loadSignedLeaseIds: async (_db: unknown, ids: number[]) => (mockContract.unsigned ? new Set<number>() : new Set(ids.map(Number))),
+  loadUnsignedLeaseIds: async () => new Set<number>(),
+  isLeaseContractSigned: async () => true,
+}));
 import { RentReminderService } from "./rent-reminder.service";
 
 jest.mock("../app-settings/org-app-setting", () => ({
@@ -132,6 +140,19 @@ describe("runOverdueReminders — passe automatique", () => {
     await service.runOverdueReminders(undefined, { hour: 9 });
     expect(sentSms).toHaveLength(0);
     expect(updates).toHaveLength(0);
+  });
+});
+
+describe("runOverdueReminders — contrat non signe", () => {
+  afterEach(() => { mockContract.unsigned = false; });
+  it("aucune relance (ni SMS, ni marquage) tant que le contrat n est pas signe", async () => {
+    overdueValue = 100;
+    mockContract.unsigned = true;
+    const { service, sentSms, updates } = makeService({ rows: [lease(1, 11, 3)] });
+    const res: any = await service.runOverdueReminders(undefined, { hour: 9 });
+    expect(sentSms).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+    expect(res.sent).toBe(0);
   });
 });
 

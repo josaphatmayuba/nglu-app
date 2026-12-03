@@ -358,6 +358,8 @@ export function TenantPortalPublic({ token }) {
   }, [form, data]);
   const dirty = Object.keys(changed).length > 0;
 
+  // Contrat non signe : rien n'est exige (ni « prochain loyer », ni retard) ; le loyer prevu reste une information.
+  const awaitingSignature = activeLease?.contractSigned === false;
   const dueDate = nextDueDateOf(activeLease) || activeLease?.nextInvoiceDate || activeLease?.endDate || null;
   const dueInfo = dueChipFor(activeLease, dueDate);
   const due = dueChip(daysUntil(dueDate), dueInfo.kind, dueInfo.days);
@@ -481,6 +483,29 @@ export function TenantPortalPublic({ token }) {
                   })}
                 </div>
               )}
+              {awaitingSignature && (
+                <section className="onb-card" data-testid="awaiting-signature">
+                  <div className="onb-card-head">
+                    <span className="onb-card-icon tone-amber"><Clock size={18} /></span>
+                    <div className="onb-card-heading">
+                      <h3>{t("Contrat en attente de signature")}</h3>
+                      <p>{unit}</p>
+                    </div>
+                    <span className="chip chip-amber" style={{ marginLeft: "auto" }}>{t("En attente de signature")}</span>
+                  </div>
+                  <div className="onb-card-body">
+                    <p className="muted" style={{ fontSize: 13, margin: "0 0 8px" }}>
+                      {t("Rien n'est à payer tant que le contrat n'est pas signé. Voici les conditions prévues, à titre d'information.")}
+                    </p>
+                    <p style={{ margin: "4px 0" }}>{t("Loyer mensuel prévu")} : <strong>{money(activeLease.rentAmount, symbol)}</strong></p>
+                    {activeLease.startDate && (
+                      <p style={{ margin: "4px 0" }}>{t("Date d'entrée")} : <strong>{parseDate(activeLease.startDate)?.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })}</strong></p>
+                    )}
+                    {activeLease.landlordName ? <p className="muted" style={{ fontSize: 13, margin: "6px 0 0" }}>{t("Propriétaire")} : {activeLease.landlordName}</p> : null}
+                  </div>
+                </section>
+              )}
+              {!awaitingSignature && (
               <section className="onb-card">
                 <div className="onb-card-head">
                   <span className="onb-card-icon tone-iris"><Building2 size={18} /></span>
@@ -512,8 +537,9 @@ export function TenantPortalPublic({ token }) {
                   </p>
                 </div>
               </section>
+              )}
 
-              {awaitingValidation.length > 0 && (
+              {!awaitingSignature && awaitingValidation.length > 0 && (
                 <section className="onb-card">
                   <div className="onb-card-head">
                     <span className="onb-card-icon tone-amber"><Clock size={18} /></span>
@@ -541,7 +567,7 @@ export function TenantPortalPublic({ token }) {
                 </section>
               )}
 
-              {overdue.length > 0 && (
+              {!awaitingSignature && overdue.length > 0 && (
                 <section className="onb-card">
                   <div className="onb-card-head">
                     <span className="onb-card-icon tone-rose"><AlertTriangle size={18} /></span>
@@ -582,7 +608,7 @@ export function TenantPortalPublic({ token }) {
                 </section>
               )}
 
-              {dueNow.length > 0 && (
+              {!awaitingSignature && dueNow.length > 0 && (
                 <section className="onb-card">
                   <div className="onb-card-head">
                     <span className="onb-card-icon tone-amber"><Clock size={18} /></span>
