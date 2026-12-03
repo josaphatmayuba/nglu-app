@@ -637,6 +637,9 @@ export const api = {
   leaseFees: (id) => get(`/leases/${id}/fees`),
   createLeaseFee: (id, b) => post(`/leases/${id}/fees`, b),
   updateLeaseFee: (id, feeId, b) => patch(`/leases/${id}/fees/${feeId}`, b),
+  // Encaissement syndic SEUL au guichet (aucune ligne de loyer) ; annulation soft.
+  createSyndicPayment: (id, b) => post(`/leases/${id}/syndic-payments`, b),
+  voidSyndicPayment: (id, feePaymentId, reason) => post(`/leases/${id}/syndic-payments/${feePaymentId}/void`, { reason }),
   leaseFeeDues: (id, asOf) => get(`/leases/${id}/fee-dues${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ""}`),
 
   // Fonds syndic : espace gestionnaire + validation par l organisation.

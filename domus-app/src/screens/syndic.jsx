@@ -23,7 +23,7 @@ const KIND_LABEL = { tenant_syndic: "Syndic reçu", expense: "Dépense", staff_p
 const STATUS_LABEL = { pending: "À valider", approved: "Approuvée", rejected: "Rejetée", processing: "En cours", voided: "Annulée" };
 const STATUS_COLOR = { pending: "#b45309", approved: "#15803d", rejected: "#b91c1c", processing: "#475569", voided: "#475569" };
 const SOURCE_LABEL = {
-  tenant_syndic: "Syndic locataire", deposit_syndic: "Syndic (caution)", declaration_syndic: "Syndic locataire",
+  tenant_syndic: "Syndic locataire", deposit_syndic: "Syndic (caution)", declaration_syndic: "Syndic locataire", counter_syndic: "Syndic encaissé (guichet)",
   property_expense: "Dépense", maintenance_payment: "Maintenance", payroll: "Paie", opening: "Solde d'ouverture",
   owner_deposit: "Versement propriétaire", adjustment: "Ajustement", lease_fee_payment: "Frais de bail",
 };
@@ -37,8 +37,8 @@ function StatusPill({ status }) {
   );
 }
 
-function Balances({ balances }) {
-  if (!balances?.length) return <span className="muted">{t("Solde : 0")}</span>;
+function Balances({ balances, fallbackSymbol = "" }) {
+  if (!balances?.length) return <span className="muted">{moneyExact(0, fallbackSymbol)}</span>;
   return (
     <span style={{ display: "inline-flex", flexWrap: "wrap", gap: "2px 12px", fontWeight: 700 }}>
       {balances.map((b) => <span key={b.currencyId}>{moneyExact(b.balance, b.currencySymbol || b.currencyCode || "")}</span>)}
@@ -296,7 +296,8 @@ function DeclareModal({ fund, kind, currencies, onClose, onDone }) {
 
 function useCurrencySymbols(me) {
   const list = me?.currencies || [];
-  return (id) => list.find((c) => Number(c.id) === Number(id))?.symbol || "";
+  // id absent -> devise par defaut de l'org (1re devise lue en base), jamais en dur.
+  return (id) => (id == null ? list[0]?.symbol : list.find((c) => Number(c.id) === Number(id))?.symbol) || "";
 }
 
 // ------------------------------------------------------------------ admin
@@ -356,7 +357,7 @@ function FundDetailModal({ fund, me, currencySymbolOf, onClose, onChanged }) {
     <Modal title={fund.name} subtitle={(fund.properties || []).map((p) => p.name).join(", ")} onClose={onClose}>
       <div className="domus-property-form">
         <section className="domus-form-section">
-          <div className="immo-pay-row"><span>{t("Solde")}</span><Balances balances={fund.balances} /></div>
+          <div className="immo-pay-row"><span>{t("Solde")}</span><Balances balances={fund.balances} fallbackSymbol={currencySymbolOf(null)} /></div>
           <div className="immo-pay-row"><span>{t("Gestionnaire")}</span><strong>{fund.managerName || "—"}</strong></div>
           <div role="tablist" style={{ display: "flex", gap: 6, overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
             {tabs.map(([k, l]) => (
@@ -437,7 +438,7 @@ export function FondsSyndic({ me }) {
               {f.pendingCount > 0 && <span className="immo-pill warning">{f.pendingCount} {t("à valider")}</span>}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>{(f.properties || []).map((p) => p.name).join(", ") || "—"}</span>
-            <Balances balances={f.balances} />
+            <Balances balances={f.balances} fallbackSymbol={currencySymbolOf(null)} />
             <span className="muted" style={{ fontSize: 12 }}>{t("Gestionnaire")} : {f.managerName || t("aucun")}{f.requireApproval === 0 ? ` · ${t("sans validation")}` : ""}</span>
           </button>
         ))}
@@ -494,7 +495,7 @@ export function SyndicManagerSpace({ me }) {
               <div className="eyebrow">{(fund.properties || []).map((p) => p.name).join(", ")}</div>
               <h2 className="title" style={{ margin: 0 }}>{fund.name}</h2>
               <div className="muted" style={{ fontSize: 12 }}>{t("Solde du fonds")}</div>
-              <div style={{ fontSize: 22 }}><Balances balances={fund.balances} /></div>
+              <div style={{ fontSize: 22 }}><Balances balances={fund.balances} fallbackSymbol={currencySymbolOf(null)} /></div>
               {fund.requireApproval !== 0 && <div className="muted" style={{ fontSize: 12 }}>{t("Vos déclarations sont validées par l'administration avant d'être comptabilisées.")}</div>}
             </div>
             <div style={{ display: "grid", gap: 8 }}>

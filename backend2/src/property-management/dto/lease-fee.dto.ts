@@ -109,3 +109,50 @@ export class SplitSyndicDto {
   @IsBoolean()
   dryRun?: boolean;
 }
+
+export class SyndicPaymentDto {
+  @ApiProperty({ example: 50, description: "Montant syndic encaisse (2 decimales max), plafonne au syndic restant du." })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(1e12)
+  amount: number;
+
+  @ApiProperty({ example: "2026-12-03" })
+  @IsDateString()
+  paymentDate: string;
+
+  @ApiPropertyOptional({ default: "cash" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  method?: string;
+
+  @ApiPropertyOptional({ description: "Doit etre la devise du syndic (sinon 400 CURRENCY_MISMATCH) ; defaut = devise du bail." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  currencyId?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+
+  @ApiPropertyOptional({ description: "Frais syndic cible (defaut : echeances les plus anciennes d abord)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  feeId?: number;
+}
+
+export class VoidSyndicPaymentDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  reason: string;
+}

@@ -104,7 +104,7 @@ const MOB_LABEL = { dashboard: "Accueil", ecritures: "Saisie", tresorerie: "Tré
 /* ── Helpers ───────────────────────────────────────────────────────────── */
 // Devise résolue depuis la BD (GET /setting + /currency), mise à jour au runtime.
 let CUR = "CDF";
-const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+const nf = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const m = (v) => `${nf.format(Number(v || 0))} ${CUR}`;
 const mM = (v) => `${(Number(v || 0) / 1e6).toFixed(1).replace(".", ",")} M ${CUR}`;
 // Principe SIFA : chaque montant garde SA devise, jamais de conversion ni de melange.

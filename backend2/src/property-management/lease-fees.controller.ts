@@ -8,7 +8,7 @@ import { Permissions } from "../auth/decorators/permissions.decorator";
 import { DomusPropertyGuard } from "../auth/guards/domus-property.guard";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { PermissionsGuard } from "../auth/guards/permissions.guard";
-import { CreateLeaseFeeDto, SplitSyndicDto, UpdateLeaseFeeDto } from "./dto/lease-fee.dto";
+import { CreateLeaseFeeDto, SplitSyndicDto, SyndicPaymentDto, UpdateLeaseFeeDto, VoidSyndicPaymentDto } from "./dto/lease-fee.dto";
 import { LeaseSyndicService } from "./lease-syndic.service";
 import { PropertyManagementService } from "./property-management.service";
 
@@ -90,5 +90,34 @@ export class LeaseFeesController {
     @CurrentDomusProperty() scope: DomusPropertyScope,
   ) {
     return this.pm.splitPaymentSyndic(id, paymentId, body, orgId, userId, scope);
+  }
+
+  @ApiOperation({ summary: "Encaisser le syndic SEUL (guichet) : part syndic -> fonds, rien en loyer ; idempotent, plafonne au syndic du" })
+  @Permissions("create-propertyManagement")
+  @Post("leases/:id/syndic-payments")
+  @HttpCode(201)
+  createSyndicPayment(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: SyndicPaymentDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    return this.pm.createSyndicPayment(id, body, orgId, userId, scope);
+  }
+
+  @ApiOperation({ summary: "Annuler (soft) un encaissement syndic seul : contre-passe le fonds, lignes en voided" })
+  @Permissions("update-propertyManagement")
+  @Post("leases/:id/syndic-payments/:feePaymentId/void")
+  @HttpCode(200)
+  voidSyndicPayment(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("feePaymentId", ParseIntPipe) feePaymentId: number,
+    @Body() body: VoidSyndicPaymentDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    return this.pm.voidSyndicPayment(id, feePaymentId, body.reason, orgId, userId, scope);
   }
 }

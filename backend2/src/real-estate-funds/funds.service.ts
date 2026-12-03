@@ -59,7 +59,7 @@ export interface RecordMovementInput {
 }
 
 /** Types de source des mouvements alimentes par les locataires (part syndic d un paiement ou d une caution). */
-export const TENANT_SYNDIC_SOURCE_TYPES = ["tenant_syndic", "deposit_syndic", "declaration_syndic"] as const;
+export const TENANT_SYNDIC_SOURCE_TYPES = ["tenant_syndic", "deposit_syndic", "declaration_syndic", "counter_syndic"] as const;
 
 @Injectable()
 export class FundsService {

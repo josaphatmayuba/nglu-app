@@ -308,3 +308,79 @@ describe("voidPayment avec part syndic", () => {
     expect(svc.releaseDepositReservation).toHaveBeenCalledWith(8, 1, 6400);
   });
 });
+
+// ------------------------------------------------- encaissement « syndic seul » (guichet)
+
+describe("encaissement syndic seul", () => {
+  const alloc = { feeId: 1, fundId: 5, month: "2026-10", dueDate: "2026-10-05", dueCents: 40000, cents: 25050 };
+  const base = { lease: { id: 11, propertyId: 3 }, orgId: 1, allocations: [alloc], currencyId: 1, date: "2026-11-20", method: "cash", userId: 9 };
+  const mkFunds = () => ({
+    recordMovement: jest.fn().mockResolvedValue({ movement: { id: 77, journalEntryId: 900 }, idempotent: false }),
+    voidBySource: jest.fn().mockResolvedValue({ id: 77 }),
+  });
+
+  it("part syndic seule : lignes de frais sans loyer + credit du fonds counter_syndic, aucune ligne de loyer", async () => {
+    const { db, rec } = chainDb([[]]);
+    const f = mkFunds();
+    const res = await new LeaseSyndicService(db, f as any).recordCounterPayment(base);
+    const rows = rec.inserts.filter((i) => i.table === realEstateLeaseFeePayments).map((i) => i.vals);
+    expect(rows).toEqual([expect.objectContaining({ amountPaid: "250.50", status: "partially_paid", rentPaymentId: null })]);
+    expect(rec.inserts.some((i) => i.table === realEstateRentPayments || i.table === transactions)).toBe(false);
+    expect(f.recordMovement.mock.calls[0][1]).toMatchObject({ direction: "credit", amount: "250.50", currencyId: 1, sourceType: "counter_syndic", sourceId: 30, fundId: 5 });
+    expect(res).toMatchObject({ amount: "250.50", movementId: 77, idempotent: false });
+  });
+
+  it("rejeu identique < 2 min : renvoie l existant, aucune ecriture", async () => {
+    const { db, rec } = chainDb([[{ id: 30, amountPaid: "250.50", fundMovementId: 77 }]]);
+    const f = mkFunds();
+    const res = await new LeaseSyndicService(db, f as any).recordCounterPayment(base);
+    expect(res).toMatchObject({ idempotent: true, movementId: 77, amount: "250.50" });
+    expect(rec.inserts).toHaveLength(0);
+    expect(f.recordMovement).not.toHaveBeenCalled();
+  });
+
+  it("annulation : mouvement counter_syndic contre-passe puis lignes voided ; refus si lie a un loyer", async () => {
+    let ctx = chainDb([
+      [{ id: 30, status: "partially_paid", rentPaymentId: null, fundMovementId: 77 }],
+      [{ sourceType: "counter_syndic", sourceId: 30 }],
+      [{ id: 30, amountPaid: "250.50" }],
+    ]);
+    const f = mkFunds();
+    const res = await new LeaseSyndicService(ctx.db, f as any).voidCounterPayment(30, "erreur", 1, 9);
+    expect(f.voidBySource).toHaveBeenCalledWith("counter_syndic", 30, expect.stringContaining("erreur"), 1, 9);
+    expect(ctx.rec.sets[0].set).toEqual({ status: "voided" });
+    expect(res).toEqual({ voided: 1, amount: "250.50" });
+
+    ctx = chainDb([[{ id: 31, status: "paid", rentPaymentId: 479, fundMovementId: 78 }]]);
+    await expect(new LeaseSyndicService(ctx.db, mkFunds() as any).voidCounterPayment(31, "x", 1)).rejects.toBeInstanceOf(BadRequestException);
+    ctx = chainDb([[{ id: 32, status: "voided", rentPaymentId: null, fundMovementId: 79 }]]);
+    await expect(new LeaseSyndicService(ctx.db, mkFunds() as any).voidCounterPayment(32, "x", 1)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("createSyndicPayment : contrat non signe = refus ; plafonne au syndic du ; devise differente refusee ; aucune ligne de loyer", async () => {
+    let ctx = makePm();
+    ctx.svc.leaseSyndic.recordCounterPayment = jest.fn().mockResolvedValue({ feePaymentIds: [40], fundId: 5, movementId: 77, amount: "400.00", sourceType: "counter_syndic", sourceId: 40, idempotent: false });
+    const res = await ctx.svc.createSyndicPayment(11, { amount: 400, paymentDate: "2026-11-20" }, 1, 9);
+    expect(ctx.svc.ensureLeaseContractSigned).toHaveBeenCalledWith(11);
+    expect(ctx.svc.leaseSyndic.recordCounterPayment).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: 1, currencyId: 1, userId: 9, allocations: [expect.objectContaining({ month: "2026-10", cents: 40000 })],
+    }));
+    expect(ctx.rec.inserts).toHaveLength(0);
+    expect(ctx.svc.ledger.post).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ amount: "400.00", currencyId: 1, leaseId: 11 });
+
+    ctx = makePm();
+    ctx.svc.ensureLeaseContractSigned.mockRejectedValue(new BadRequestException("Le contrat doit etre signe"));
+    ctx.svc.leaseSyndic.recordCounterPayment = jest.fn();
+    await expect(ctx.svc.createSyndicPayment(11, { amount: 400, paymentDate: "2026-11-20" }, 1, 9)).rejects.toThrow(/contrat/);
+    expect(ctx.svc.leaseSyndic.recordCounterPayment).not.toHaveBeenCalled();
+
+    ctx = makePm([], [dueRow("2026-11", 40000)]);
+    ctx.svc.leaseSyndic.recordCounterPayment = jest.fn();
+    await expect(ctx.svc.createSyndicPayment(11, { amount: 400.01, paymentDate: "2026-11-20" }, 1, 9)).rejects.toBeInstanceOf(BadRequestException);
+
+    ctx = makePm();
+    ctx.svc.leaseSyndic.recordCounterPayment = jest.fn();
+    await expect(ctx.svc.createSyndicPayment(11, { amount: 100, currencyId: 2, paymentDate: "2026-11-20" }, 1, 9)).rejects.toThrow(/devise/);
+  });
+});

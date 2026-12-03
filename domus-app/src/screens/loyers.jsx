@@ -9,6 +9,7 @@ import { filterLeases, filterPayments, parseDomusDate, useDateRange } from "../d
 import { daysPastDue, dueDateForMonth, friseKinds, leaseCardStatus } from "../overdue.js";
 import { AllocationBlock, PaymentAllocations, allocationPayload } from "../components/Allocation.jsx";
 import { SyndicSplit } from "../components/Syndic.jsx";
+import { isSyndicOnly, syndicOnlyAsPayment, syndicOnlyBody } from "../components/syndicOnly.js";
 import { allocationsOfPayment, cumulativeRemaining, dueRemaining, duesCardFields, graceUntilOf, isDuesLease, legacyLateDue, legacyMonthAmounts, monthAmounts } from "../duesUtils.js";
 import { groupAmountsByCurrency, money, moneyExact, normalizeCurrencyModule, paymentMethodRows, useApi } from "../data.js";
 import { useRealtimeReload } from "../realtime.js";
@@ -1004,7 +1005,12 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
     setBusy(true); setErr(null);
     try {
       const m = methods.find((x) => x.key === activeKey);
-      const created = await api.createPayment({
+      const syndicOnly = !ended && isSyndicOnly(syn, amountNum);
+      const created = syndicOnly
+        ? syndicOnlyAsPayment(await api.createSyndicPayment(card.lease.id, syndicOnlyBody({
+          amount: amountNum, paymentDate: today(), method: m?.label || method, currencyId: card.currencyId,
+        })), m?.label || method)
+        : await api.createPayment({
         leaseId: card.lease.id,
         paymentDate: today(),
         amount: amountNum,
@@ -2192,7 +2198,12 @@ export function Paiement({ go }) {
     setSubmitting(true);
     setErr(null);
     try {
-      const payment = await api.createPayment({
+      const syndicOnly = isSyndicOnly(syn, amountNum);
+      const payment = syndicOnly
+        ? syndicOnlyAsPayment(await api.createSyndicPayment(leaseId, syndicOnlyBody({
+          amount: amountNum, paymentDate: today(), method: methodMeta?.label || method, currencyId: lease?.currencyId,
+        })), methodMeta?.label || method)
+        : await api.createPayment({
         leaseId,
         paymentDate: today(),
         amount: amountNum,

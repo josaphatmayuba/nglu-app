@@ -95,6 +95,9 @@ export function SyndicSplit({ lease, amount, paymentDate, symbol, onChange }) {
           )}
           <div className="immo-pay-row"><span>{t("Loyer")}</span><strong>{moneyExact(preview.rentAmount, sym)}</strong></div>
           <div className="immo-pay-row"><span>{t("Syndic")}</span><strong>{moneyExact(preview.syndicAmount, sym)}</strong></div>
+          {Number(preview.rentAmount) === 0 && Number(preview.syndicAmount) > 0 && (
+            <p className="muted" style={{ margin: "6px 0 0" }}>{t("Syndic seul : rien n'est enregistré en loyer, le montant va au fonds syndic.")}</p>
+          )}
           <div className="immo-pay-row"><span>{t("Total encaissé")}</span><strong>{moneyExact(amount, sym)}</strong></div>
           {(preview.allocations || []).length > 0 && (
             <p className="muted" style={{ margin: "6px 0 0" }}>

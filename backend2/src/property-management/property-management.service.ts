@@ -10589,6 +10589,52 @@ export class PropertyManagementService implements OnModuleInit {
   }
 
   /**
+   * Encaissement « syndic seul » au guichet (locataire a jour du loyer qui ne paie que le syndic).
+   * Part syndic -> real_estate_lease_fee_payments + mouvement du fonds (debit caisse du fonds / credit Fonds syndic) ;
+   * AUCUNE ligne de loyer, rien en revenu, rien chez le proprietaire. Plafonne au syndic restant du, devise du syndic,
+   * contrat signe obligatoire, idempotent (rejeu < 2 min), annulable via voidSyndicPayment.
+   */
+  async createSyndicPayment(
+    leaseId: number,
+    input: { amount: number; paymentDate: string; method?: string; currencyId?: number | null; notes?: string | null; feeId?: number | null },
+    orgId: number,
+    userId?: number,
+    propertyScope: "all" | number[] = "all",
+  ) {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    if ((lease as any).status === "cancelled") throw new BadRequestException("Ce bail est annule.");
+    // Contrat non signe = rien d exigible : aucun encaissement.
+    await this.ensureLeaseContractSigned(leaseId);
+    const part = await this.resolveSyndicPart(lease, orgId, {
+      totalAmount: input.amount,
+      syndicAmount: input.amount,
+      date: input.paymentDate,
+      currencyId: input.currencyId ?? (lease as any).currencyId ?? null,
+      feeId: input.feeId ?? null,
+    });
+    if (!part) throw new BadRequestException("Montant syndic invalide.");
+    const res = await this.leaseSyndic!.recordCounterPayment({
+      lease: lease as any,
+      orgId,
+      allocations: part.allocations,
+      currencyId: part.currencyId,
+      date: input.paymentDate,
+      method: input.method ?? "cash",
+      userId: userId ?? null,
+      note: input.notes ? String(input.notes).slice(0, 500) : null,
+    });
+    return { ...res, currencyId: part.currencyId, leaseId: Number(lease.id) };
+  }
+
+  async voidSyndicPayment(leaseId: number, feePaymentId: number, reason: string, orgId: number, userId?: number, propertyScope: "all" | number[] = "all") {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    if (!this.leaseSyndic) throw new BadRequestException("Syndic indisponible.");
+    return this.leaseSyndic.voidCounterPayment(feePaymentId, reason, orgId, userId ?? null);
+  }
+
+  /**
    * Part syndic d une operation (paiement, caution). syndicAmount absent ou 0 : null (comportement inchange).
    * Refus 400 : bail sans syndic, devise differente, part > montant encaisse, part > syndic restant du.
    */

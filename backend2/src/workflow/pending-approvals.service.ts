@@ -1,7 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
+import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import {
+  appSettings,
   currencies,
   ledgerPendingEntries,
   purchaseInvoices,
@@ -130,7 +132,7 @@ export class PendingApprovalsService {
       : [];
     const units = unitIds.length
       ? await this.db
-          .select({ id: realEstateUnits.id, name: realEstateUnits.name })
+          .select({ id: realEstateUnits.id, name: realEstateUnits.name, currencyId: realEstateUnits.currencyId })
           .from(realEstateUnits)
           .where(and(eq(realEstateUnits.organizationId, orgId), inArray(realEstateUnits.id, unitIds)))
       : [];
@@ -147,6 +149,11 @@ export class PendingApprovalsService {
     for (const c of costs) if (c.currencyId) currencyIds.add(Number(c.currencyId));
     for (const p of pays) if (p.currencyId) currencyIds.add(Number(p.currencyId));
     for (const v of invoices) if (v.currencyId) currencyIds.add(Number(v.currencyId));
+    // Repli devise (maintenance sans devise sur le cout/versement) : lot du ticket, puis devise par defaut de l'org.
+    for (const u of units) if (u.currencyId) currencyIds.add(Number(u.currencyId));
+    const orgSetting: any = await readOrgAppSetting(this.db, orgId, { currencyId: appSettings.currencyId });
+    const orgCurrencyId: number | null = orgSetting?.currencyId ? Number(orgSetting.currencyId) : null;
+    if (orgCurrencyId) currencyIds.add(orgCurrencyId);
 
     const approvals = await this.db
       .select()
@@ -249,7 +256,7 @@ export class PendingApprovalsService {
           paymentMethod = pay?.paymentMethod ?? cost.paymentMethod;
           receiptUrl = pay?.receiptUrl ?? cost.receiptUrl ?? null;
           expenseDate = expenseDate ?? pay?.paidDate ?? cost.paymentDate ?? null;
-          currencyId = currencyId ?? (pay?.currencyId ?? cost.currencyId ?? null);
+          currencyId = currencyId ?? (pay?.currencyId ?? cost.currencyId ?? unit?.currencyId ?? null);
           if (amount == null) amount = exact(pay ? pay.amount : cost.amount);
           paidBy = userName(pay?.createdBy);
         }
@@ -276,7 +283,7 @@ export class PendingApprovalsService {
         description,
         reference: pl?.reference ?? null,
         amount,
-        currency: currencyOf(currencyId),
+        currency: currencyOf(currencyId ?? orgCurrencyId),
         expenseDate,
         vendor,
         paymentMethod,

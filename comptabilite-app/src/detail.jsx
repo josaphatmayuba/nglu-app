@@ -63,19 +63,16 @@ export function ModalShell({ title, subtitle, onClose, children, actions }) {
 export function LinesTable({ lines = [], cur }) {
   if (!lines.length) return <p className="muted tiny">Aucune ligne d'écriture disponible.</p>;
   return (
-    <div className="tbl-scroll">
-      <table className="tbl num" style={{ minWidth: 420 }}>
-        <thead><tr><th>Compte</th><th className="r">Débit</th><th className="r">Crédit</th></tr></thead>
-        <tbody>
-          {lines.map((l, i) => (
-            <tr key={l.id ?? i}>
-              <td style={{ fontVariantNumeric: "normal" }}>{l.accountName || `Compte #${l.accountId}`}{l.accountGroup ? <span className="muted tiny"> · {l.accountGroup}</span> : null}{l.description ? <div className="muted tiny">{l.description}</div> : null}</td>
-              <td className="r">{l.side === "DEBIT" ? moneyExact(l.amount, cur) : ""}</td>
-              <td className="r">{l.side === "CREDIT" ? moneyExact(l.amount, cur) : ""}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div>
+      {lines.map((l, i) => (
+        <div key={l.id ?? i} style={{ padding: "10px 0", borderBottom: "1px solid var(--ink-100)", fontSize: 13 }}>
+          <div style={{ wordBreak: "break-word" }}>{l.accountName || `Compte #${l.accountId}`}{l.accountGroup ? <span className="muted tiny"> · {l.accountGroup}</span> : null}{l.description ? <div className="muted tiny">{l.description}</div> : null}</div>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
+            <span className="muted tiny">{l.side === "DEBIT" ? "Débit" : "Crédit"}</span>
+            <b>{moneyExact(l.amount, cur)}</b>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

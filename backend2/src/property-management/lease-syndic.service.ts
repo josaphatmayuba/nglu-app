@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import {
   currencies,
@@ -51,6 +51,8 @@ export interface RecordSyndicInput {
   declarationId?: number | null;
   userId?: number | null;
   note?: string | null;
+  /** Encaissement syndic seul au guichet (sans paiement de loyer) : sourceType counter_syndic:<1re ligne>. */
+  counter?: boolean;
   /** Argent ne venant pas directement du locataire (caution, retenue) : voir RecordMovementInput.fundingLines. */
   fundingLines?: { debitAccountId: number; creditAccountId: number; debitLabel?: string; creditLabel?: string } | null;
 }
@@ -329,7 +331,7 @@ export class LeaseSyndicService {
       } as any);
       ids.push(Number((res as any).insertId));
     }
-    const sourceType = input.rentPaymentId ? "tenant_syndic" : input.declarationId ? "declaration_syndic" : "deposit_syndic";
+    const sourceType = input.rentPaymentId ? "tenant_syndic" : input.declarationId ? "declaration_syndic" : input.counter ? "counter_syndic" : "deposit_syndic";
     const sourceId = input.rentPaymentId ? Number(input.rentPaymentId) : input.declarationId ? Number(input.declarationId) : ids[0];
     const months = [...new Set(allocs.map((a) => a.month))].join(", ");
     const res = await funds.recordMovement(tx, {
@@ -388,5 +390,82 @@ export class LeaseSyndicService {
         eq(realEstateLeaseFeePayments.organizationId, orgId),
       ));
     return { voided: rows.length, cents: rows.reduce((s, r) => s + cents(r.amountPaid), 0) };
+  }
+
+  /**
+   * Encaissement « syndic seul » au guichet : part syndic uniquement (aucune ligne de loyer, rien en revenu,
+   * rien chez le proprietaire). Idempotent : un rejeu identique (meme bail, date, montant, auteur) dans les
+   * 2 minutes renvoie l encaissement deja enregistre au lieu d en creer un second.
+   */
+  async recordCounterPayment(input: Omit<RecordSyndicInput, "rentPaymentId" | "declarationId" | "counter">) {
+    const allocs = input.allocations.filter((a) => a.cents > 0);
+    if (!allocs.length) throw new BadRequestException("Montant syndic invalide.");
+    const totalC = allocs.reduce((s, a) => s + a.cents, 0);
+    const day = String(input.date).slice(0, 10);
+    const feeIds = [...new Set(allocs.map((a) => a.feeId))];
+    const recent = await this.db
+      .select()
+      .from(realEstateLeaseFeePayments)
+      .where(and(
+        inArray(realEstateLeaseFeePayments.leaseFeeId, feeIds),
+        eq(realEstateLeaseFeePayments.organizationId, input.orgId),
+        isNull(realEstateLeaseFeePayments.rentPaymentId),
+        ne(realEstateLeaseFeePayments.status, "voided"),
+        eq(realEstateLeaseFeePayments.paidAt, day),
+        input.userId != null ? eq(realEstateLeaseFeePayments.createdBy, input.userId) : isNull(realEstateLeaseFeePayments.createdBy),
+        sql`${realEstateLeaseFeePayments.createdAt} >= DATE_SUB(NOW(), INTERVAL 2 MINUTE)`,
+      ));
+    const byMovement = new Map<number, typeof recent>();
+    for (const r of recent) {
+      if (r.fundMovementId == null) continue;
+      const k = Number(r.fundMovementId);
+      byMovement.set(k, [...(byMovement.get(k) ?? []), r]);
+    }
+    for (const [movementId, rows] of byMovement) {
+      if (rows.reduce((s, r) => s + cents(r.amountPaid), 0) === totalC) {
+        return { feePaymentIds: rows.map((r) => Number(r.id)), fundId: null as number | null, movementId, amount: money(totalC), sourceType: "counter_syndic", sourceId: Number(rows[0].id), idempotent: true };
+      }
+    }
+    const res = await this.db.transaction((tx) => this.recordSyndicPart(tx, { ...input, counter: true }));
+    return res ? { ...res, idempotent: false } : null;
+  }
+
+  /**
+   * Annule (soft) un encaissement syndic seul : mouvement du fonds contre-passe puis lignes de frais voided.
+   * Refuse un syndic lie a un paiement de loyer (a annuler via le paiement) ou deja annule.
+   */
+  async voidCounterPayment(feePaymentId: number, reason: string, orgId: number, userId?: number | null) {
+    if (!reason || !reason.trim()) throw new BadRequestException("Un motif d annulation est obligatoire.");
+    const [row] = await this.db
+      .select()
+      .from(realEstateLeaseFeePayments)
+      .where(and(eq(realEstateLeaseFeePayments.id, feePaymentId), eq(realEstateLeaseFeePayments.organizationId, orgId)))
+      .limit(1);
+    if (!row) throw new NotFoundException("Encaissement syndic introuvable.");
+    if (row.status === "voided") throw new ConflictException("Encaissement syndic deja annule.");
+    if (row.rentPaymentId != null) throw new BadRequestException("Ce syndic est lie a un paiement de loyer : annulez le paiement de loyer.");
+    if (row.fundMovementId == null) throw new BadRequestException("Encaissement syndic sans mouvement de fonds.");
+    const [mv] = await this.db
+      .select({ sourceType: realEstateFundMovements.sourceType, sourceId: realEstateFundMovements.sourceId })
+      .from(realEstateFundMovements)
+      .where(and(eq(realEstateFundMovements.id, Number(row.fundMovementId)), eq(realEstateFundMovements.organizationId, orgId)))
+      .limit(1);
+    if (!mv || mv.sourceType !== "counter_syndic" || mv.sourceId == null) {
+      throw new BadRequestException("Ce n est pas un encaissement syndic seul.");
+    }
+    const siblings = await this.db
+      .select({ id: realEstateLeaseFeePayments.id, amountPaid: realEstateLeaseFeePayments.amountPaid })
+      .from(realEstateLeaseFeePayments)
+      .where(and(
+        eq(realEstateLeaseFeePayments.fundMovementId, Number(row.fundMovementId)),
+        eq(realEstateLeaseFeePayments.organizationId, orgId),
+        ne(realEstateLeaseFeePayments.status, "voided"),
+      ));
+    await this.requireFunds().voidBySource("counter_syndic", Number(mv.sourceId), `Annulation encaissement syndic #${feePaymentId} - ${reason.trim()}`, orgId, userId ?? null);
+    await this.db
+      .update(realEstateLeaseFeePayments)
+      .set({ status: "voided" } as any)
+      .where(and(inArray(realEstateLeaseFeePayments.id, siblings.map((r) => Number(r.id))), eq(realEstateLeaseFeePayments.organizationId, orgId)));
+    return { voided: siblings.length, amount: money(siblings.reduce((s, r) => s + cents(r.amountPaid), 0)) };
   }
 }
