@@ -13,7 +13,19 @@ export const SOURCE_LABELS = {
   property_expense: "Dépense immobilière",
   batipro: "BâtiPro",
   batipro_funding: "Fonds chantier BâtiPro",
+  rent: "Loyer (Domus)",
+  owner_remittance: "Remise au propriétaire (Domus)",
+  mortgage_payment: "Remboursement d'emprunt (Domus)",
+  payroll_paid: "Paie versée (HR)",
+  hr_payroll_fund: "Fonds de paie (HR)",
+  farmos_sale: "Vente FarmOS",
+  purchase_payment: "Règlement facture d'achat",
 };
+// Application d'origine par module : lien relatif à l'hôte courant (pas de lien profond inventé).
+const SOURCE_APP = { rent: ["/domus", "Domus"], maintenance: ["/domus", "Domus"], property_expense: ["/domus", "Domus"], owner_remittance: ["/domus", "Domus"], mortgage_payment: ["/domus", "Domus"],
+  batipro: ["/batipro", "BâtiPro"], batipro_funding: ["/batipro", "BâtiPro"], payroll: ["/hr", "HR"], payroll_paid: ["/hr", "HR"], hr_payroll_fund: ["/hr", "HR"], farmos_expense: ["/farmos", "FarmOS"], farmos_sale: ["/farmos", "FarmOS"] };
+// Les apps sont servies côte à côte sous /<app> ; en build sous-domaine (base "/") le chemin relatif n'est pas valable.
+export const sourceAppLink = (module) => (String(import.meta.env?.BASE_URL || "/").startsWith("/comptabilite") ? SOURCE_APP[module] || null : null);
 export const sourceLabel = (m) => SOURCE_LABELS[m] || m || "Saisie manuelle";
 
 // "1234.50" -> "1 234,50" (texte exact, sans passer par un arrondi).
@@ -108,6 +120,8 @@ export function EntryDetailModal({ entryId, onClose }) {
           <div style={{ display: "grid", gap: 6 }}>
             {row("Source", `${sourceLabel(src.module)}${src.relatedId ? ` · ${src.relatedId}` : ""}`)}
             {row("Objet d'origine", src.label)}
+            {src.ticketId ? row("Ticket maintenance", `#${src.ticketId}`) : null}
+            {sourceAppLink(src.module) ? row("Ouvrir l'application", <a href={sourceAppLink(src.module)[0]} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", minHeight: 44 }}>Ouvrir {sourceAppLink(src.module)[1]}{src.relatedId ? ` (réf. ${src.relatedId})` : ""}</a>) : null}
             {row("Description", src.description)}
             {row("Moyen de paiement", src.paymentMethod)}
             {row("Saisie par", e.createdBy?.name || (e.createdBy ? `Utilisateur #${e.createdBy.id}` : null))}
@@ -294,6 +308,158 @@ export function ExchangeDetailModal({ exchange: r, code, onClose }) {
         {link("Écriture : frais", r.feeEntryId)}
       </div>
       {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
+    </ModalShell>
+  );
+}
+
+// Drill-down d'un projet : lignes d'écriture imputées (devise de l'écriture), puis détail d'écriture.
+export function ProjectEntriesModal({ project, onClose }) {
+  const [data, setData] = React.useState(null);
+  const [error, setError] = React.useState("");
+  const [openId, setOpenId] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    api.projectEntries(project.id).then((d) => { if (alive) setData(d); }).catch((e) => { if (alive) setError(String(e.message || e)); });
+    return () => { alive = false; };
+  }, [project.id]);
+  const lines = data?.lines || [];
+  return (
+    <ModalShell title={project.name} subtitle="Écritures imputées au projet — cliquer une ligne pour le détail" onClose={onClose}
+      actions={<button type="button" className="btn btn-ghost" style={btnStyle} onClick={onClose}>Fermer</button>}>
+      {error && <div className="tiny" style={{ color: "var(--rose-600)" }}>{error}</div>}
+      {!data && !error && <p className="muted">Chargement…</p>}
+      {data && (
+        <div className="tbl-scroll">
+          <table className="tbl num" style={{ minWidth: 560 }}>
+            <thead><tr><th>Date</th><th>Pièce / Libellé</th><th>Compte</th><th className="r">Débit</th><th className="r">Crédit</th></tr></thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.lineId} style={{ cursor: "pointer", minHeight: 44 }} onClick={() => setOpenId(l.entryId)}>
+                  <td>{dateOnly(l.date)}</td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{l.reference || `#${l.entryId}`}{l.status === "reversed" ? <span className="chip"> contre-passée</span> : null}<div className="muted tiny">{l.particulars}</div></td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{l.subAccount || `Compte #${l.accountId}`}</td>
+                  <td className="r">{l.side === "DEBIT" ? moneyExact(l.amount, { code: l.currencyCode }) : ""}</td>
+                  <td className="r">{l.side === "CREDIT" ? moneyExact(l.amount, { code: l.currencyCode }) : ""}</td>
+                </tr>
+              ))}
+              {lines.length === 0 && <tr><td colSpan={5} className="muted">Aucune écriture imputée à ce projet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
+    </ModalShell>
+  );
+}
+
+// Fiche fournisseur : coordonnées + ses factures d'achat (totaux PAR devise), puis détail de facture.
+export function SupplierDetailModal({ supplier: sp, onClose }) {
+  const [rows, setRows] = React.useState(null);
+  const [error, setError] = React.useState("");
+  const [openInv, setOpenInv] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    api.purchaseInvoices().then((list) => {
+      const arr = Array.isArray(list) ? list : (list?.data || list?.rows || []);
+      if (alive) setRows((Array.isArray(arr) ? arr : []).filter((r) => Number(r.supplierId) === Number(sp.id)));
+    }).catch((e) => { if (alive) { setError(String(e.message || e)); setRows([]); } });
+    return () => { alive = false; };
+  }, [sp.id]);
+  // Totaux par devise, en centimes entiers (aucun arrondi, aucune addition inter-devises).
+  const totals = React.useMemo(() => {
+    const map = new Map();
+    (rows || []).forEach((r) => {
+      const k = r.currencyCode || "";
+      const t = map.get(k) || { total: 0, due: 0 };
+      t.total += Math.round(Number(r.totalAmount || 0) * 100);
+      t.due += Math.round(Number(r.dueAmount || 0) * 100);
+      map.set(k, t);
+    });
+    return [...map.entries()].map(([code, t]) => ({ code, total: (t.total / 100).toFixed(2), due: (t.due / 100).toFixed(2) }));
+  }, [rows]);
+  return (
+    <ModalShell title={sp.name} subtitle="Fiche fournisseur — cliquer une facture pour le détail" onClose={onClose}
+      actions={<button type="button" className="btn btn-ghost" style={btnStyle} onClick={onClose}>Fermer</button>}>
+      <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gap: 6 }}>
+          {row("Contact", sp.contactPerson)}
+          {row("Téléphone", sp.phone)}
+          {row("E-mail", sp.email)}
+          {row("Adresse", sp.address)}
+          {row("RCCM", sp.rccm)}
+          {row("ID national", sp.nationalId)}
+          {row("NIF", sp.taxId)}
+          {row("Statut", String(sp.status) === "true" ? "Actif" : "Inactif")}
+        </div>
+        {error && <div className="tiny" style={{ color: "var(--rose-600)" }}>{error}</div>}
+        {rows === null && !error && <p className="muted">Chargement des factures…</p>}
+        {rows && totals.length > 0 && (
+          <div style={{ display: "grid", gap: 4, fontSize: 13 }}>
+            {totals.map((t) => <div key={t.code || "none"}>Facturé <b>{fmtExactAmount(t.total)} {t.code || "(devise non précisée)"}</b> · Reste dû <b>{fmtExactAmount(t.due)} {t.code || "(devise non précisée)"}</b></div>)}
+          </div>
+        )}
+        {rows && (
+          <div className="tbl-scroll">
+            <table className="tbl num" style={{ minWidth: 460 }}>
+              <thead><tr><th>Date</th><th>Pièce</th><th className="r">Total</th><th className="r">Reste dû</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id} style={{ cursor: "pointer" }} onClick={() => setOpenInv(r.id)}>
+                    <td>{dateOnly(r.date)}</td>
+                    <td className="muted">{r.invoiceMemoNo || `#${r.id}`}</td>
+                    <td className="r">{moneyExact(Number(r.totalAmount || 0).toFixed(2), { code: r.currencyCode })}</td>
+                    <td className="r">{moneyExact(Number(r.dueAmount || 0).toFixed(2), { code: r.currencyCode })}</td>
+                  </tr>
+                ))}
+                {rows.length === 0 && <tr><td colSpan={4} className="muted">Aucune facture d'achat pour ce fournisseur.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      {openInv != null && <PurchaseInvoiceModal invoiceId={openInv} onClose={() => setOpenInv(null)} />}
+    </ModalShell>
+  );
+}
+
+// Détail d'un bon de commande (lignes, reçu / commandé). code = devise du BC lue en base.
+export function PurchaseOrderModal({ orderId, code, onClose }) {
+  const [d, setD] = React.useState(null);
+  const [error, setError] = React.useState("");
+  React.useEffect(() => {
+    let alive = true;
+    api.purchaseOrder(orderId).then((x) => { if (alive) setD(x); }).catch((e) => { if (alive) setError(String(e.message || e)); });
+    return () => { alive = false; };
+  }, [orderId]);
+  const o = d?.order || {};
+  const cur = code ? { code } : null;
+  const m = (v) => moneyExact(v == null ? null : Number(v).toFixed(2), cur);
+  return (
+    <ModalShell title={d ? `Bon de commande ${o.reference || `PO-${o.id}`}` : "Bon de commande"} subtitle={d ? `${o.status || ""}${o.expectedDate ? ` · attendu le ${dateOnly(o.expectedDate)}` : ""}` : ""} onClose={onClose}
+      actions={<button type="button" className="btn btn-ghost" style={btnStyle} onClick={onClose}>Fermer</button>}>
+      {error && <div className="tiny" style={{ color: "var(--rose-600)" }}>{error}</div>}
+      {!d && !error && <p className="muted">Chargement…</p>}
+      {d && (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={{ display: "grid", gap: 6 }}>
+            {row("Fournisseur", o.supplierId ? `#${o.supplierId}` : null)}
+            {row("Total", m(o.totalAmount))}
+            {row("Note", o.note)}
+            {row("Créé le", dateOnly(o.createdAt))}
+          </div>
+          <div className="tbl-scroll">
+            <table className="tbl num" style={{ minWidth: 460 }}>
+              <thead><tr><th>Produit</th><th className="r">Commandé</th><th className="r">Reçu</th><th className="r">Prix unitaire</th></tr></thead>
+              <tbody>
+                {(d.lines || []).map((l) => (
+                  <tr key={l.id}><td style={{ fontVariantNumeric: "normal" }}>{l.productName || `Produit #${l.productId}`}</td><td className="r">{l.quantity}</td><td className="r">{l.receivedQuantity}</td><td className="r">{m(l.unitPrice)}</td></tr>
+                ))}
+                {!(d.lines || []).length && <tr><td colSpan={4} className="muted">Aucune ligne.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </ModalShell>
   );
 }

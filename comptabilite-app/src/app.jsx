@@ -6,7 +6,7 @@ import { AiAssistant } from "./aiAssistant.jsx";
 import { cleanCurrencySymbol, defaultSymbol } from "./currency.js";
 import { Forecast } from "./forecast.jsx";
 import { fmtDate } from "./dates.js";
-import { AccountLedgerModal, EntryDetailModal, ExchangeDetailModal, PurchaseInvoiceModal, PendingDetailModal, curLabel, fmtExactAmount, moneyExact } from "./detail.jsx";
+import { AccountLedgerModal, ProjectEntriesModal, SupplierDetailModal, PurchaseOrderModal, EntryDetailModal, ExchangeDetailModal, PurchaseInvoiceModal, PendingDetailModal, curLabel, fmtExactAmount, moneyExact } from "./detail.jsx";
 
 /* ───────────────────────────────────────────────────────────────────────
    Icônes (SVG inline, style lucide) — aucune dépendance externe.
@@ -300,10 +300,10 @@ function DateRangeFilter({ value, onChange }) {
 }
 
 /* ── Petits composants ─────────────────────────────────────────────────── */
-function KPI({ label, value, sub, valueClass = "", icon, tone }) {
+function KPI({ label, value, sub, valueClass = "", icon, tone, onClick, hint }) {
   const cls = tone === "warn" ? "warn" : tone === "good" ? "good" : tone === "info" ? "info" : tone === "danger" ? "danger" : "";
   return (
-    <div className={`card pad ${cls}`}>
+    <div className={`card pad ${cls}`} {...(onClick ? { role: "button", tabIndex: 0, title: hint || "Voir le détail", style: { cursor: "pointer", minHeight: 44 }, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } } : {})}>
       <div className="kpi-head"><span className="kpi-label">{label}</span>{icon && <Icon name={icon} />}</div>
       <div className={`kpi-value font-display num ${valueClass}`}>{value}</div>
       {sub != null && <div className="kpi-sub">{sub}</div>}
@@ -586,6 +586,8 @@ function Parametres() {
 
 function Dashboard({ is, transactions, go, onNew, canMutate }) {
   const txs = transactions || [];
+  const [openId, setOpenId] = React.useState(null);
+  const [chartCur, setChartCur] = React.useState("");
   const rev = Number(is.totalRevenue || 0) || txs.filter(txRev).reduce((s, t) => s + Number(t.totalCredit || t.amount || 0), 0);
   const exp = Math.abs(Number(is.totalExpenses ?? is.totalExpense ?? 0)) || txs.filter(txExp).reduce((s, t) => s + Number(t.totalDebit || t.amount || 0), 0);
   const profit = Number(is.netIncome ?? is.profit ?? rev - exp);
@@ -596,14 +598,16 @@ function Dashboard({ is, transactions, go, onNew, canMutate }) {
   const brouillons = txs.filter((t) => /brouillon|draft|false/i.test(`${t.status ?? ""}`)).length;
   const MN = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
 
-  // 6 derniers mois calculés depuis les transactions réelles.
+  // 6 derniers mois calculés depuis les transactions réelles, UNE devise à la fois (jamais d'addition inter-devises).
+  const chartCodes = [...new Set(txs.map((t) => t.currencyCode || ""))].sort();
+  const activeCur = chartCodes.includes(chartCur) ? chartCur : (chartCodes[0] ?? "");
   const now = new Date();
   const months = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     let p = 0, c = 0;
-    txs.forEach((t) => { if (monthKey(t.date) === key) { const a = Number(t.amount || 0); if (txRev(t)) p += a; else if (txExp(t)) c += a; } });
+    txs.forEach((t) => { if (monthKey(t.date) === key && (t.currencyCode || "") === activeCur) { const a = Number(t.amount || 0); if (txRev(t)) p += a; else if (txExp(t)) c += a; } });
     months.push({ label: MN[d.getMonth()], p, c, now: i === 0 });
   }
   const max = Math.max(1, ...months.map((x) => Math.max(x.p, x.c)));
@@ -613,15 +617,16 @@ function Dashboard({ is, transactions, go, onNew, canMutate }) {
     <>
       <PageHead eyebrow={`Exercice ${now.getFullYear()}`} title="Comptabilité" />
       <div className="g4 kpis" style={{ marginBottom: 16 }}>
-        <KPI label="Produits" value={<ByCur list={revByCur} />} sub="dons, loyers, ventes" valueClass="pos" icon="trendingUp" />
-        <KPI label="Charges" value={<ByCur list={expByCur} />} sub="salaires, terrain, logistique" valueClass="neg" icon="trendingDown" />
-        <KPI label="Résultat net" value={<ByCur list={profitByCur} />} sub={profit >= 0 ? "excédent" : "déficit"} valueClass={profit >= 0 ? "pos" : "neg"} icon="scale" tone={profit >= 0 ? "good" : "danger"} />
-        <KPI label="Écritures" value={txs.length} sub={`${brouillons} brouillon(s)`} icon="penLine" />
+        <KPI label="Produits" value={<ByCur list={revByCur} />} sub="dons, loyers, ventes" valueClass="pos" icon="trendingUp" onClick={() => go("etats")} hint="Voir le compte de résultat" />
+        <KPI label="Charges" value={<ByCur list={expByCur} />} sub="salaires, terrain, logistique" valueClass="neg" icon="trendingDown" onClick={() => go("etats")} hint="Voir le compte de résultat" />
+        <KPI label="Résultat net" value={<ByCur list={profitByCur} />} sub={profit >= 0 ? "excédent" : "déficit"} valueClass={profit >= 0 ? "pos" : "neg"} icon="scale" tone={profit >= 0 ? "good" : "danger"} onClick={() => go("etats")} hint="Voir le compte de résultat" />
+        <KPI label="Écritures" value={txs.length} sub={`${brouillons} brouillon(s)`} icon="penLine" onClick={() => go("ecritures")} hint="Voir les écritures" />
       </div>
       <div className="searchbar"><PageAction action="Nouvelle écriture" actionIcon="penLine" onAction={onNew} disabled={!canMutate} /></div>
       <div className="g3">
         <section className="card pad span2">
-          <div className="section-head"><h3 className="font-display">Produits vs charges</h3><span className="tiny">6 derniers mois ({CUR})</span></div>
+          <div className="section-head"><h3 className="font-display">Produits vs charges</h3><span className="tiny">6 derniers mois ({activeCur || "devise non précisée"})</span></div>
+          {chartCodes.length > 1 && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>{chartCodes.map((c) => <button type="button" key={c || "none"} className={`btn ${c === activeCur ? "btn-accent grad-accent" : "btn-ghost"}`} style={{ minHeight: 44, minWidth: 56 }} onClick={() => setChartCur(c)}>{c || "—"}</button>)}</div>}
           {hasData ? (
             <div className="barchart">
               {months.map((mo, i) => (
@@ -646,6 +651,16 @@ function Dashboard({ is, transactions, go, onNew, canMutate }) {
           <Todo icon="receipt" tone="rose" title="TVA à déclarer" sub="échéance mensuelle" onClick={() => go("tva")} />
         </section>
       </div>
+      <section className="card pad" style={{ marginTop: 16 }}>
+        <div className="section-head"><h3 className="font-display">Dernières écritures</h3><span className="tiny">toucher une ligne pour le détail</span></div>
+        {txs.length === 0 ? <p className="muted tiny">Aucune écriture réelle.</p> : txs.slice(0, 6).map((t) => (
+          <button type="button" key={t.id} onClick={() => setOpenId(t.id)} style={{ display: "flex", width: "100%", flexWrap: "wrap", gap: 8, justifyContent: "space-between", alignItems: "center", minHeight: 44, padding: "8px 0", background: "none", border: 0, borderBottom: "1px solid var(--ink-100)", textAlign: "left", cursor: "pointer", font: "inherit" }}>
+            <span style={{ minWidth: 0, flex: "1 1 180px", overflowWrap: "anywhere" }}><b>{t.reference || `#${t.id}`}</b> · {fmtDate(t.date, "")}<span className="muted tiny" style={{ display: "block" }}>{t.particulars}</span></span>
+            <span className="num" style={{ fontWeight: 600 }}>{fmtExact(String(t.totalDebit ?? t.amount ?? "0"))} {t.currencyCode || "(devise non précisée)"}</span>
+          </button>
+        ))}
+      </section>
+      {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -1012,8 +1027,8 @@ function Types({ canMutate, accounts = [] }) {
                   <td className="tiny">{r.lines.map((l) => `${l.role}: ${l.accountName || `#${l.accountId}`} (${l.side})`).join(" · ")}</td>
                   <td className="r">
                     {canMutate ? <span style={{ display: "inline-flex", gap: 6 }}>
-                      <button className="btn-sm" disabled={busy} onClick={() => setEditing({ type: r.type, lines: r.lines.map((l) => ({ role: l.role, accountId: l.accountId, side: l.side })) })}>Éditer</button>
-                      <button className="btn-sm" disabled={busy} onClick={() => removeType(r.type)}>Suppr.</button>
+                      <button className="btn-sm" style={{ minHeight: 44 }} disabled={busy} onClick={() => setEditing({ type: r.type, lines: r.lines.map((l) => ({ role: l.role, accountId: l.accountId, side: l.side })) })}>Éditer</button>
+                      <button className="btn-sm" style={{ minHeight: 44 }} disabled={busy} onClick={() => removeType(r.type)}>Suppr.</button>
                     </span> : <span className="muted tiny">lecture seule</span>}
                   </td>
                 </tr>
@@ -1238,12 +1253,12 @@ function Approbations({ canMutate }) {
         <div className="tbl-scroll">
           <table className="tbl num" style={{ minWidth: 860 }}>
             <thead><tr>
-              {canMutate && <th style={{ width: 44 }}><input type="checkbox" aria-label="Tout sélectionner" checked={allSelected} onChange={() => setSel(allSelected ? new Set() : new Set(filtered.map((i) => i.instanceId)))} style={{ width: 20, height: 20 }} /></th>}
+              {canMutate && <th style={{ width: 48, padding: 0 }}><label className="chk-hit"><input type="checkbox" aria-label="Tout sélectionner" checked={allSelected} onChange={() => setSel(allSelected ? new Set() : new Set(filtered.map((i) => i.instanceId)))} /></label></th>}
               <th>Soumis le</th><th>Module</th><th>Description</th><th>Bien / Unité</th><th className="r">Montant</th><th>Étape</th><th className="r">Action</th></tr></thead>
             <tbody>
               {filtered.map((i) => (
                 <tr key={i.instanceId} style={{ cursor: "pointer" }} onClick={() => setDetail(i)}>
-                  {canMutate && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Sélectionner ${i.entityId}`} checked={sel.has(i.instanceId)} onChange={() => toggle(i.instanceId)} style={{ width: 20, height: 20 }} /></td>}
+                  {canMutate && <td style={{ padding: 0 }} onClick={(e) => e.stopPropagation()}><label className="chk-hit"><input type="checkbox" aria-label={`Sélectionner ${i.entityId}`} checked={sel.has(i.instanceId)} onChange={() => toggle(i.instanceId)} /></label></td>}
                   <td>{fmtDate(i.submittedAt, "")}</td>
                   <td><span className="chip">{MODULE_LABELS[i.entityType] || i.entityType}</span><div className="muted tiny">#{i.entityId}</div></td>
                   <td style={{ fontVariantNumeric: "normal", maxWidth: 280 }}>{i.description || <span className="muted">Détail non disponible</span>}{i.vendor ? <div className="muted tiny">{i.vendor}</div> : null}</td>
@@ -1546,6 +1561,7 @@ function accBalByCur(rows, pick = balanceOf) {
 
 /* ── Tiers ─────────────────────────────────────────────────────────────── */
 function Tiers({ accounts = [] }) {
+  const [acct, setAcct] = React.useState(null);
   const receivables = accounts.filter(isReceivableAccount);
   const payables = accounts.filter(isPayableAccount);
   const rows = [...receivables.map((a) => ({ ...a, family: "Créance" })), ...payables.map((a) => ({ ...a, family: "Dette" }))];
@@ -1568,11 +1584,12 @@ function Tiers({ accounts = [] }) {
           <div className="tbl-scroll">
             <table className="tbl num" style={{ minWidth: 620 }}>
               <thead><tr><th>Compte</th><th>Famille</th><th>Type</th><th className="r">Solde</th></tr></thead>
-              <tbody>{page.shown.map((a) => <tr key={`${a.family}-${a.id}-${a.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td><span className="chip ink">{a.family}</span></td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
+              <tbody>{page.shown.map((a) => <tr key={`${a.family}-${a.id}-${a.currencyId ?? "x"}`} style={{ cursor: "pointer" }} title="Voir les écritures du compte" onClick={() => setAcct({ id: a.id, name: accountLabel(a), cur: a.currencyCode || "" })}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td><span className="chip ink">{a.family}</span></td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
             </table>
           </div>
           <ShowMore page={page} />
         </div>
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
       </>
     );
   }
@@ -2075,7 +2092,7 @@ function CancelMoveModal({ move, busy, error, onClose, onSave }) {
         <div className="modal-head"><div><h2 className="font-display">Annuler {move.sourceModule === "treasury_contribution" ? "l'apport" : "le transfert"}</h2><p>{fmtDate(move.date, "")} · {move.particulars}</p></div><button type="button" className="icon-btn" aria-label="Fermer" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ display: "grid", gap: 12 }}>
           <TField label="Motif (obligatoire)"><input style={tinp} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></TField>
-          <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 44, fontSize: 13 }}><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} style={{ width: 22, height: 22 }} /> Je confirme l'annulation (contre-passation comptable).</label>
+          <label className="chk-row" style={{ fontSize: 13 }}><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} /> Je confirme l'annulation (contre-passation comptable).</label>
           {error && <div className="note" style={{ color: "var(--danger-600, #b4232a)" }}>{error}</div>}
         </div>
         <div className="modal-actions"><button type="button" className="btn btn-ghost" style={tbtn} onClick={onClose}>Fermer</button><button className="btn btn-accent grad-accent" style={tbtn} disabled={busy || !valid}>{busy ? "Annulation…" : "Annuler l'opération"}</button></div>
@@ -2086,6 +2103,7 @@ function CancelMoveModal({ move, busy, error, onClose, onSave }) {
 
 /* ── Immobilisations ───────────────────────────────────────────────────── */
 function Immo({ accounts = [] }) {
+  const [acct, setAcct] = React.useState(null);
   const rows = accounts.filter((a) => accountType(a) === "Asset" && isFixedAssetAccount(a) && !isTreasuryAccount(a));
   const totalByCur = accBalByCur(rows);
   const page = usePaginated(rows, 20, rows.length);
@@ -2103,11 +2121,12 @@ function Immo({ accounts = [] }) {
           <div className="tbl-scroll">
             <table className="tbl num" style={{ minWidth: 560 }}>
               <thead><tr><th>Compte</th><th>Type</th><th className="r">Solde</th></tr></thead>
-              <tbody>{page.shown.map((a) => <tr key={`${a.id}-${a.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
+              <tbody>{page.shown.map((a) => <tr key={`${a.id}-${a.currencyId ?? "x"}`} style={{ cursor: "pointer" }} title="Voir les écritures du compte" onClick={() => setAcct({ id: a.id, name: accountLabel(a), cur: a.currencyCode || "" })}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
             </table>
           </div>
           <ShowMore page={page} />
         </div>
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
       </>
     );
   }
@@ -2128,6 +2147,7 @@ function Analytique() {
   const [showNew, setShowNew] = React.useState(false);
   const [edit, setEdit] = React.useState(null);    // projet en cours d'édition
   const [expense, setExpense] = React.useState(null); // projet pour lequel on saisit une dépense
+  const [entriesFor, setEntriesFor] = React.useState(null); // projet dont on consulte les écritures
   const [accounts, setAccounts] = React.useState([]);   // sous-comptes (pour la dépense)
   const [currencies, setCurrencies] = React.useState([]);
   const [defCur, setDefCur] = React.useState("");
@@ -2312,8 +2332,9 @@ function Analytique() {
                 <span>Budget {r && r.budget ? `${nf.format(r.budget)} ${curCode(currencies, p.currencyId) || CUR}` : "—"}</span>
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                <button type="button" className="btn btn-ghost tiny" style={{ flex: 1 }} onClick={() => setEdit(p)}>Modifier</button>
-                <button type="button" className="btn btn-accent grad-accent tiny" style={{ flex: 1 }} onClick={() => setExpense(p)}>+ Dépense</button>
+                <button type="button" className="btn btn-ghost tiny" style={{ flex: 1, minHeight: 44 }} onClick={() => setEntriesFor(p)}>Écritures</button>
+                <button type="button" className="btn btn-ghost tiny" style={{ flex: 1, minHeight: 44 }} onClick={() => setEdit(p)}>Modifier</button>
+                <button type="button" className="btn btn-accent grad-accent tiny" style={{ flex: 1, minHeight: 44 }} onClick={() => setExpense(p)}>+ Dépense</button>
               </div>
             </div>
           );
@@ -2331,13 +2352,14 @@ function Analytique() {
               return cur.map((b, i) => {
                 const prod = b.totalRevenue || 0, charge = b.totalExpenses || 0, solde = b.net || 0;
                 const code = b.currencyCode || curCode(currencies, b.currencyId) || CUR;
-                return <tr key={`${p.id}-${b.currencyId ?? i}`}><td style={{ fontWeight: 500 }}>{i === 0 ? <>{p.name}{p.donor ? <span className="muted"> · {p.donor}</span> : null}</> : ""}</td><td className="r pos">{prod ? `${nf.format(prod)} ${code}` : <span className="muted">—</span>}</td><td className="r neg">{nf.format(charge)} {code}</td><td className="r" style={{ fontWeight: 600, color: solde < 0 ? "var(--rose-600)" : undefined }}>{signed(solde)} {code}</td></tr>;
+                return <tr key={`${p.id}-${b.currencyId ?? i}`} style={{ cursor: "pointer" }} title="Voir les écritures du projet" onClick={() => setEntriesFor(p)}><td style={{ fontWeight: 500 }}>{i === 0 ? <>{p.name}{p.donor ? <span className="muted"> · {p.donor}</span> : null}</> : ""}</td><td className="r pos">{prod ? `${nf.format(prod)} ${code}` : <span className="muted">—</span>}</td><td className="r neg">{nf.format(charge)} {code}</td><td className="r" style={{ fontWeight: 600, color: solde < 0 ? "var(--rose-600)" : undefined }}>{signed(solde)} {code}</td></tr>;
               });
             })}
           </tbody>
         </table>
         <p className="tiny" style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6 }}><Icon name="info" style={{ width: 13, height: 13 }} /> Chiffres calculés depuis le grand livre (écritures portant le project_id) → rapport financeur en temps réel.</p>
       </div>
+      {entriesFor && <ProjectEntriesModal project={entriesFor} onClose={() => setEntriesFor(null)} />}
       {projectModal}
       {editModal}
       {expenseModal}
@@ -2491,7 +2513,10 @@ function Budget() {
 function Capacite({ accounts = [] }) {
   const [budgets, setBudgets] = React.useState(null);
   const [statuses, setStatuses] = React.useState({});
+  const [currencies, setCurrencies] = React.useState([]);
+  const [acct, setAcct] = React.useState(null);
 
+  React.useEffect(() => { api.currencies().then((r) => setCurrencies(asArray(r, "getAllCurrency"))).catch(() => setCurrencies([])); }, []);
   React.useEffect(() => {
     (async () => {
       try {
@@ -2566,21 +2591,44 @@ function Capacite({ accounts = [] }) {
           </div>
         ))}
       </div>
+      <div className="card pad table-card" style={{ marginBottom: 18 }}>
+        <div className="section-head"><h3 className="font-display">Comptes pris en compte</h3><span className="tiny">toucher une ligne pour voir ses écritures</span></div>
+        <div className="tbl-scroll">
+          <table className="tbl num" style={{ minWidth: 480 }}>
+            <thead><tr><th>Compte</th><th>Famille</th><th className="r">Solde</th></tr></thead>
+            <tbody>
+              {[...treasury.map((a) => ({ a, fam: "Trésorerie" })), ...receivablesAcc.map((a) => ({ a, fam: "Créance" })), ...payablesAcc.map((a) => ({ a, fam: "Dette" }))].map(({ a, fam }) => (
+                <tr key={`${fam}-${a.id}-${a.currencyId ?? "x"}`} style={{ cursor: "pointer" }} title="Voir les écritures du compte" onClick={() => setAcct({ id: a.id, name: accountLabel(a), cur: a.currencyCode || "" })}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td><span className="chip ink">{fam}</span></td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
       {budgets && budgets.length > 0 && (() => {
-        const remaining = Object.values(statuses).reduce((s, st) => {
-          if (!st || !Array.isArray(st.lines)) return s;
-          return s + st.lines.reduce((acc, l) => acc + Math.max(0, Number(l.allocated || 0) - Number(l.consumed || 0)), 0);
-        }, 0);
+        // Par devise du budget (jamais d'addition inter-devises, devise lue en base).
+        const remMap = new Map();
+        budgets.forEach((b) => {
+          const st = statuses[b.id];
+          if (!st || !Array.isArray(st.lines)) return;
+          const cur = currencies.find((c) => String(c.currencyId ?? c.id) === String(b.currencyId));
+          const k = String(b.currencyId ?? "null");
+          const row = remMap.get(k) || { code: cur ? (cleanCurrencySymbol(cur) || cur.currencyCode) : "", total: 0 };
+          row.total += st.lines.reduce((acc, l) => acc + Math.max(0, Number(l.allocated || 0) - Number(l.consumed || 0)), 0);
+          remMap.set(k, row);
+        });
         return (
           <div className="card pad">
             <div className="section-head"><h3 className="font-display">Engagements budgétaires restants</h3><span className="tiny">Reste à engager (toutes lignes)</span></div>
-            <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0" }} className="num">
-              <span className="muted">Budget encore disponible</span>
-              <span className="pos">{nf.format(remaining)} {CUR}</span>
-            </div>
+            {[...remMap.values()].map((r, i) => (
+              <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0" }} className="num">
+                <span className="muted">Budget encore disponible</span>
+                <span className="pos">{nf.format(r.total)} {r.code || "(devise non précisée)"}</span>
+              </div>
+            ))}
           </div>
         );
       })()}
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
     </>
   );
 }
@@ -2618,6 +2666,7 @@ function Fournisseurs({ canMutate }) {
   const [rows, setRows] = React.useState(null);
   const [error, setError] = React.useState("");
   const [editing, setEditing] = React.useState(null); // objet fournisseur (ou {} pour nouveau)
+  const [viewing, setViewing] = React.useState(null); // fiche détail (factures)
   const [search, setSearch] = React.useState("");
   const [typeFilter, setTypeFilter] = React.useState("");
   const [natureFilter, setNatureFilter] = React.useState("");
@@ -2687,7 +2736,7 @@ function Fournisseurs({ canMutate }) {
                 const inactive = String(s.status) !== "true";
                 const isCompany = (s.partyType || "company") === "company";
                 return (
-                  <tr key={s.id} style={inactive ? { opacity: 0.5 } : undefined}>
+                  <tr key={s.id} style={{ cursor: "pointer", ...(inactive ? { opacity: 0.5 } : {}) }} title="Voir la fiche et les factures" onClick={() => setViewing(s)}>
                     <td style={{ fontWeight: 500 }}>{s.name}{inactive && <span className="chip" style={{ marginLeft: 6 }}>inactif</span>}</td>
                     <td><span className="chip">{isCompany ? "🏢 Entreprise" : "👤 Personne"}</span></td>
                     <td className="muted">{natureLabel(s.natures)}</td>
@@ -2695,9 +2744,9 @@ function Fournisseurs({ canMutate }) {
                     <td className="muted">{s.contactPerson || (isCompany ? "—" : s.name)}</td>
                     <td className="muted">{s.phone || "—"}</td>
                     <td className="tiny muted">{isCompany ? (s.rccm ? `RCCM ${s.rccm}` : "—") : (s.nationalId ? `ID ${s.nationalId}` : "—")}{s.taxId ? ` · NIF ${s.taxId}` : ""}</td>
-                    <td className="r" style={{ whiteSpace: "nowrap" }}>
-                      {canMutate && <button className="btn-sm" onClick={() => setEditing(s)}>Modifier</button>}
-                      {canMutate && <button className="btn-sm" style={{ marginLeft: 6 }} onClick={() => toggleStatus(s)}>{inactive ? "Activer" : "Désactiver"}</button>}
+                    <td className="r" style={{ whiteSpace: "nowrap" }} onClick={(ev) => ev.stopPropagation()}>
+                      {canMutate && <button className="btn-sm" style={{ minHeight: 44 }} onClick={() => setEditing(s)}>Modifier</button>}
+                      {canMutate && <button className="btn-sm" style={{ marginLeft: 6, minHeight: 44 }} onClick={() => toggleStatus(s)}>{inactive ? "Activer" : "Désactiver"}</button>}
                     </td>
                   </tr>
                 );
@@ -2708,6 +2757,7 @@ function Fournisseurs({ canMutate }) {
         </div>
         <ShowMore page={page} />
       </div>
+      {viewing && <SupplierDetailModal supplier={viewing} onClose={() => setViewing(null)} />}
       {editing && <SupplierModal initial={editing} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await load(); }} />}
     </>
   );
@@ -2777,7 +2827,7 @@ function SupplierModal({ initial, onClose, onSaved }) {
                 const on = f.domains.includes(t.id);
                 const locked = t.id === f.supplierType; // le domaine principal ne se decoche pas
                 return (
-                  <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, opacity: locked ? 0.6 : 1 }}>
+                  <label key={t.id} className="chk-row" style={{ fontSize: 12.5, opacity: locked ? 0.6 : 1 }}>
                     <input type="checkbox" checked={on} disabled={locked} onChange={() => toggle("domains", t.id)} />
                     {t.label}
                   </label>
@@ -2789,8 +2839,8 @@ function SupplierModal({ initial, onClose, onSaved }) {
           <Field label="Nature (ce que fait le tiers)">
             <div style={{ display: "grid", gap: 6 }}>
               {SUPPLIER_NATURES.map((n) => (
-                <label key={n.id} style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 12.5 }}>
-                  <input type="checkbox" checked={f.natures.includes(n.id)} onChange={() => toggle("natures", n.id)} style={{ marginTop: 3 }} />
+                <label key={n.id} className="chk-row" style={{ fontSize: 12.5 }}>
+                  <input type="checkbox" checked={f.natures.includes(n.id)} onChange={() => toggle("natures", n.id)} />
                   <span><strong>{n.label}</strong> <span style={{ color: "var(--ink-500)" }}>— {n.hint}</span></span>
                 </label>
               ))}
@@ -2916,6 +2966,8 @@ const ORDER_STATUS_FR = { draft: "Brouillon", ordered: "Commandé", received: "R
 function Stock() {
   const [warehouses, setWarehouses] = React.useState(null);
   const [stockByWh, setStockByWh] = React.useState({});
+  const [currencies, setCurrencies] = React.useState([]);
+  const [openPo, setOpenPo] = React.useState(null);
   const [orders, setOrders] = React.useState(null);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -2936,7 +2988,7 @@ function Stock() {
       setStockByWh(Object.fromEntries(entries));
     } catch (e) { setError(String(e.message || e)); setWarehouses([]); }
   }, []);
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => { load(); api.currencies().then((r) => setCurrencies(asArray(r, "getAllCurrency"))).catch(() => setCurrencies([])); }, [load]);
 
   // Réception : récupère les lignes restant à recevoir et appelle receiveOrder.
   const receive = async (orderId) => {
@@ -2980,14 +3032,14 @@ function Stock() {
               <thead><tr><th>Réf.</th><th>Fournisseur</th><th>Statut</th><th className="r">Total</th><th className="r">Action</th></tr></thead>
               <tbody>
                 {orders.map((o) => (
-                  <tr key={o.id}>
+                  <tr key={o.id} style={{ cursor: "pointer" }} title="Voir le détail du bon de commande" onClick={() => setOpenPo(o)}>
                     <td className="muted">{o.reference || `PO-${o.id}`}</td>
                     <td>{o.supplierName || (o.supplierId ? `Fournisseur #${o.supplierId}` : "—")}</td>
                     <td><span className={`chip ${o.status === "received" ? "pos" : o.status === "cancelled" ? "" : "ink"}`}>{ORDER_STATUS_FR[o.status] || o.status}</span></td>
-                    <td className="r">{mc(Number(o.totalAmount || 0), o)}</td>
-                    <td className="r">
+                    <td className="r">{nf.format(Number(o.totalAmount || 0))} {curCode(currencies, o.currencyId) || "(devise non précisée)"}</td>
+                    <td className="r" onClick={(ev) => ev.stopPropagation()}>
                       {o.status !== "received" && o.status !== "cancelled"
-                        ? <button className="btn-sm grad-accent" disabled={busy} onClick={() => receive(o.id)}>Recevoir</button>
+                        ? <button className="btn-sm grad-accent" style={{ minHeight: 44 }} disabled={busy} onClick={() => receive(o.id)}>Recevoir</button>
                         : <span className="muted tiny">—</span>}
                     </td>
                   </tr>
@@ -2999,6 +3051,7 @@ function Stock() {
         </div>
       )}
 
+      {openPo && <PurchaseOrderModal orderId={openPo.id} code={curCode(currencies, openPo.currencyId)} onClose={() => setOpenPo(null)} />}
       {warehouses === null && <div className="card pad muted">Chargement…</div>}
       {(warehouses || []).map((w) => {
         const stock = stockByWh[w.id] || [];
@@ -3146,28 +3199,39 @@ function Etats({ is, bs, tb, curFilter = "" }) {
       )}
 
       {tab === "flux" && (() => {
-        // Flux de trésorerie (méthode indirecte simplifiée) à partir d'éléments réels :
-        // résultat net (compte de résultat) + position de trésorerie (bilan).
+        // Flux de trésorerie (méthode indirecte simplifiée), STRICTEMENT par devise (jamais d'addition
+        // entre devises, jamais de devise en dur) : résultat net par devise + position de trésorerie du bilan.
         const treasury = hasLiveBs ? (liveBs.assets || []).filter((a) => /banque|bank|caisse|cash|trésor|tresor/i.test(a.subAccount || a.account || "")) : [];
-        const cashPos = treasury.reduce((s, a) => s + Number(a.amount || 0), 0);
+        const netCur = hasLiveIs ? netByCurrency(liveIs.revenueByCurrency, liveIs.expensesByCurrency) : [];
+        const codes = [...new Set([...netCur.map((c) => c.currencyCode || ""), ...treasury.map((a) => a.currencyCode || "")])];
         if (!hasLiveIs && !treasury.length) {
           return <EmptyState title="Flux de trésorerie indisponible" detail="Aucun résultat ni compte de trésorerie réel dans le grand livre pour construire le tableau des flux." icon="wallet" />;
         }
+        const money = (v, code) => `${nf.format(Number(v || 0))} ${code || "(devise non précisée)"}`;
         return (
           <div className="card pad" style={{ maxWidth: 680 }}>
             <h3 className="block-title font-display">Flux de trésorerie (méthode indirecte)</h3>
-            <div className="stmt num">
-              <div className="ln bold"><span>Activités opérationnelles</span><span /></div>
-              <div className="ln"><span className="muted">Résultat net de l'exercice</span><span className={profit >= 0 ? "pos" : "neg"}>{nf.format(profit)} {CUR}</span></div>
-              <div className="ln bold" style={{ marginTop: 10 }}><span>Position de trésorerie</span><span /></div>
-              {treasury.length
-                ? treasury.map((a, i) => <div className="ln" key={i}><span className="muted">{a.subAccount || a.account}</span><span className={Number(a.amount) >= 0 ? "pos" : "neg"}>{nf.format(Number(a.amount || 0))} {a.currencyCode || CUR}</span></div>)
-                : <div className="ln"><span className="muted">Aucun compte de trésorerie</span><span className="muted">—</span></div>}
-              <div className="ln total" style={{ background: cashPos >= 0 ? "var(--emerald-50)" : "var(--rose-50)" }}>
-                <span style={{ color: cashPos >= 0 ? "var(--emerald-800)" : "var(--rose-600)" }}>Trésorerie de clôture</span>
-                <span className={cashPos >= 0 ? "pos" : "neg"}>{signed(cashPos)} {CUR}</span>
-              </div>
-            </div>
+            <p className="tiny muted" style={{ margin: "0 0 8px" }}>Un tableau par devise, sans conversion. Cliquer un compte de trésorerie pour voir ses écritures puis le détail.</p>
+            {codes.map((code) => {
+              const net = netCur.find((c) => (c.currencyCode || "") === code);
+              const accts = treasury.filter((a) => (a.currencyCode || "") === code);
+              const closing = accts.reduce((s, a) => s + Math.round(Number(a.amount || 0) * 100), 0) / 100;
+              return (
+                <div key={code || "none"} className="stmt num" style={{ marginBottom: 16 }}>
+                  <div className="ln bold"><span>Devise : {code || "(non précisée)"}</span><span /></div>
+                  <div className="ln bold"><span>Activités opérationnelles</span><span /></div>
+                  <div className="ln"><span className="muted">Résultat net de l'exercice</span>{net ? <span className={net.total >= 0 ? "pos" : "neg"}>{money(net.total, code)}</span> : <span className="muted">—</span>}</div>
+                  <div className="ln bold" style={{ marginTop: 10 }}><span>Position de trésorerie</span><span /></div>
+                  {accts.length
+                    ? accts.map((a, i) => <div className="ln" key={i} {...drill(a)} style={{ cursor: "pointer", minHeight: 44, alignItems: "center" }}><span className="muted">{a.subAccount || a.account}</span><span className={Number(a.amount) >= 0 ? "pos" : "neg"}>{money(a.amount, code)}</span></div>)
+                    : <div className="ln"><span className="muted">Aucun compte de trésorerie</span><span className="muted">—</span></div>}
+                  <div className="ln total" style={{ background: closing >= 0 ? "var(--emerald-50)" : "var(--rose-50)" }}>
+                    <span style={{ color: closing >= 0 ? "var(--emerald-800)" : "var(--rose-600)" }}>Trésorerie de clôture ({code || "devise non précisée"})</span>
+                    <span className={closing >= 0 ? "pos" : "neg"}>{money(closing, code)}</span>
+                  </div>
+                </div>
+              );
+            })}
             <p className="tiny muted" style={{ marginTop: 10 }}>Méthode indirecte simplifiée : résultat net + position de trésorerie du bilan. La variation période-à-période nécessitera un historique daté.</p>
           </div>
         );
@@ -3178,6 +3242,7 @@ function Etats({ is, bs, tb, curFilter = "" }) {
 
 /* ── TVA ───────────────────────────────────────────────────────────────── */
 function Tva({ accounts = [], canMutate = true }) {
+  const [acct, setAcct] = React.useState(null);
   const rows = accounts.filter(isTaxAccount);
   const page = usePaginated(rows, 20, rows.length);
   // Par devise (SIFA) : déductible = soldes débiteurs, collectée = soldes créditeurs.
@@ -3241,11 +3306,12 @@ function Tva({ accounts = [], canMutate = true }) {
           <div className="tbl-scroll">
             <table className="tbl num" style={{ minWidth: 560 }}>
               <thead><tr><th>Compte</th><th>Type</th><th className="r">Solde</th></tr></thead>
-              <tbody>{page.shown.map((a) => <tr key={`${a.id}-${a.currencyId ?? "x"}`}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
+              <tbody>{page.shown.map((a) => <tr key={`${a.id}-${a.currencyId ?? "x"}`} style={{ cursor: "pointer" }} title="Voir les écritures du compte" onClick={() => setAcct({ id: a.id, name: accountLabel(a), cur: a.currencyCode || "" })}><td style={{ fontWeight: 500 }}>{accountLabel(a)}</td><td>{accountType(a)}</td><td className={`r ${balanceOf(a) >= 0 ? "pos" : "neg"}`}>{mc(balanceOf(a), a)}</td></tr>)}</tbody>
             </table>
           </div>
           <ShowMore page={page} />
         </div>
+      {acct && <AccountLedgerModal accountId={acct.id} title={acct.name} currencyCode={acct.cur} onClose={() => setAcct(null)} />}
       </>
     );
   }
