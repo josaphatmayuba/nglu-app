@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api.js";
+import { OCCUPANCY_FILTERS, buildOccupancyByUnit, countByOccupancy, readStoredFilter, storeFilter, unitMatchesOccupancy, unitOccupancy } from "../occupancyFilter.js";
 import { paymentMethodLabel } from "../depositUtils.js";
 import { setReservationPrefill, setLeasePrefill, setMaintenancePrefill, setPnlPrefill } from "./reservationPrefill.js";
 import { filterLeases, filterPayments, filterProperties, filterUnits, parseDomusDate, useDateRange } from "../dateRange.jsx";
@@ -119,6 +120,8 @@ export function Biens({ go }) {
   const confirm = useConfirm();
   const [type, setType] = useState("Tous");
   const [view, setView] = useState("grid");
+  const [occFilter, setOccFilterState] = useState(() => readStoredFilter("domus-biens-occupancy"));
+  const setOccFilter = (value) => { setOccFilterState(value); storeFilter("domus-biens-occupancy", value); };
   const [query, setQuery] = useState(() => {
     // Terme transmis depuis la recherche globale du tableau de bord.
     try {
@@ -177,15 +180,17 @@ export function Biens({ go }) {
   const payments = useMemo(() => paymentsRaw.slice(0, 6).map(normalizePayment), [paymentsRaw]);
 
   // Niveau 1 : une carte par IMMEUBLE, agregeant ses unites (adresse portee par l'immeuble).
+  const occupancyByUnit = useMemo(() => buildOccupancyByUnit(data?.leases || []), [data?.leases]);
   const unitsByProperty = useMemo(() => {
     const grouped = new Map();
-    units.forEach((unit) => {
+    units.forEach((rawUnit) => {
+      const unit = { ...rawUnit, occupancy: unitOccupancy(rawUnit.unitId, occupancyByUnit) };
       const key = Number(unit.propertyId);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(unit);
     });
     return grouped;
-  }, [units]);
+  }, [units, occupancyByUnit]);
 
   const propertyCards = useMemo(() => properties.map((property) => {
     const own = unitsByProperty.get(Number(property.id)) || [];
@@ -207,6 +212,7 @@ export function Biens({ go }) {
       type: TYPE_MAP[String(property.propertyType || "").toLowerCase()] || "Appartement",
       unitsCount: own.length,
       occupiedCount: occupied.length,
+      freeCount: own.filter((u) => u.occupancy === "free").length,
       lateCount: late.length,
       rentByCurrency,
       coverPhoto: photos.find((photo) => photo.isPrimary) || photos[0] || null,
@@ -231,10 +237,13 @@ export function Biens({ go }) {
       if (type !== "Tous" && card.type !== type) return false;
       if (filters.city && !card.city.toLowerCase().includes(filters.city.toLowerCase())) return false;
       if (hasUnitCriteria && !card.units.some(unitMatches)) return false;
+      if (occFilter !== "all" && !card.units.some((u) => unitMatchesOccupancy(u.occupancy, occFilter))) return false;
       if (!q) return true;
       return `${card.name} ${card.address} ${card.code}`.toLowerCase().includes(q);
     });
-  }, [propertyCards, type, filters, query]);
+  }, [propertyCards, type, filters, query, occFilter]);
+
+  const occCounts = useMemo(() => countByOccupancy(units.map((u) => unitOccupancy(u.unitId, occupancyByUnit))), [units, occupancyByUnit]);
 
   const selectedProperty = useMemo(
     () => (selectedPropertyId == null ? null : propertyCards.find((c) => c.id === Number(selectedPropertyId)) || null),
@@ -466,6 +475,14 @@ export function Biens({ go }) {
             </button>
           ))}
         </div>
+        <div className="immo-filter-group occupancy-filter" role="group" aria-label="Occupation">
+          <span>État :</span>
+          {OCCUPANCY_FILTERS.map((item) => (
+            <button key={item.key} className={occFilter === item.key ? "active" : ""} onClick={() => setOccFilter(item.key)}>
+              {item.label} ({occCounts[item.key]})
+            </button>
+          ))}
+        </div>
         <div className="immo-view-switch">
           <span>Vue :</span>
           <button className={view === "grid" ? "active" : ""} onClick={() => setView("grid")} title="Grille"><Grid3X3 size={16} /></button>
@@ -477,6 +494,7 @@ export function Biens({ go }) {
       {selectedProperty ? (
         <PropertyUnitsView
           property={selectedProperty}
+          occFilter={occFilter}
           onBack={() => setSelectedPropertyId(null)}
           onEditProperty={() => editProperty(selectedProperty)}
           onAnnounce={() => setAnnounceModal(selectedProperty.id)}
@@ -489,7 +507,7 @@ export function Biens({ go }) {
       ) : filteredProperties.length === 0 ? (
         <div className="card empty-state">
           <div className="brand-logo" style={{ margin: "0 auto 14px" }}><Building2 size={18} color="#fff" /></div>
-          <div style={{ fontWeight: 650 }}>Aucune propriete</div>
+          <div style={{ fontWeight: 650 }}>{occFilter === "free" ? "Aucun bien libre" : occFilter === "occupied" ? "Aucun bien occupé" : occFilter === "ending" ? "Aucun bien en préavis" : "Aucune propriete"}</div>
           <p className="muted" style={{ fontSize: 13 }}>Aucune donnee API ne correspond aux filtres actifs.</p>
           <button className="btn btn-primary" onClick={() => setPropertyModal({ ...emptyProperty, currencyId: currency.defaultCurrencyId || "" })}>
             <Plus size={16} /> Nouvelle propriete
@@ -618,7 +636,7 @@ function PropertyGroupCard({ card, onOpen, onEdit, onDelete, fallbackSymbol }) {
         <p>{card.address}</p>
         <div className="immo-property-meta">
           <span><Building2 size={15} /> {card.unitsCount} unite{card.unitsCount > 1 ? "s" : ""}</span>
-          <span><Users size={15} /> {card.occupiedCount} louee{card.occupiedCount > 1 ? "s" : ""}</span>
+          <span><Users size={15} /> {card.freeCount} libre{card.freeCount > 1 ? "s" : ""} / {card.unitsCount} unité{card.unitsCount > 1 ? "s" : ""}</span>
           {card.lateCount > 0 && <span style={{ color: "#dc2626" }}><AlertTriangle size={15} /> {card.lateCount}</span>}
         </div>
         <div className="immo-property-footer">
@@ -650,7 +668,7 @@ function PropertyGroupTable({ rows, onOpen, onEdit, onDelete, fallbackSymbol }) 
               <td><b>{card.name}</b><div className="muted">{card.address}</div></td>
               <td>{card.type}</td>
               <td>{card.city || "-"}</td>
-              <td>{card.unitsCount}</td>
+              <td>{card.freeCount} libre{card.freeCount > 1 ? "s" : ""} / {card.unitsCount}</td>
               <td>{card.occupiedCount}{card.lateCount > 0 ? <span className="muted"> ({card.lateCount} retard)</span> : null}</td>
               <td><MoneyStack rows={card.rentByCurrency} fallbackSymbol={fallbackSymbol} emptyText="0" /><span className="muted"> /mois</span></td>
               <td className="row-actions">
@@ -666,7 +684,8 @@ function PropertyGroupTable({ rows, onOpen, onEdit, onDelete, fallbackSymbol }) 
 }
 
 // Niveau 2 : detail d'un immeuble = en-tete (adresse + bouton Modifier l'immeuble) + grille de ses unites.
-function PropertyUnitsView({ property, onBack, onEditProperty, onAnnounce, onAddUnit, onOpenUnit, onEditUnit, onDeleteUnit, go }) {
+function PropertyUnitsView({ property, occFilter = "all", onBack, onEditProperty, onAnnounce, onAddUnit, onOpenUnit, onEditUnit, onDeleteUnit, go }) {
+  const visibleUnits = property.units.filter((u) => unitMatchesOccupancy(u.occupancy, occFilter));
   return (
     <div className="immo-property-units-view">
       <div className="immo-property-units-head card">
@@ -681,7 +700,11 @@ function PropertyUnitsView({ property, onBack, onEditProperty, onAnnounce, onAdd
           <button className="immo-btn primary" onClick={onEditProperty}><Edit3 size={16} /> Modifier l'immeuble</button>
         </div>
       </div>
-      {property.units.length === 0 ? (
+      {property.units.length > 0 && visibleUnits.length === 0 ? (
+        <div className="card empty-state">
+          <div style={{ fontWeight: 650 }}>{occFilter === "free" ? "Aucune unité libre" : occFilter === "occupied" ? "Aucune unité occupée" : "Aucune unité en préavis"}</div>
+        </div>
+      ) : property.units.length === 0 ? (
         <div className="card empty-state">
           <div style={{ fontWeight: 650 }}>Aucune unite</div>
           <p className="muted" style={{ fontSize: 13 }}>Ajoutez une premiere unite a cet immeuble.</p>
@@ -689,7 +712,7 @@ function PropertyUnitsView({ property, onBack, onEditProperty, onAnnounce, onAdd
         </div>
       ) : (
         <div className="immo-property-grid">
-          {property.units.map((unit, index) => (
+          {visibleUnits.map((unit, index) => (
             <PropertyCard
               key={unit.unitId}
               property={unit}
