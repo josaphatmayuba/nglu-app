@@ -103,7 +103,7 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                   <MetricsGrid>
                     <Metric tone="brand" icon={<Wallet size={20} />} label={t("Solde d'ouverture")} value={fmtMoney(b.openingBalance, cur(b))} />
                     <Metric tone="green" icon={<Wallet size={20} />} label={t("Loyers encaissés")} value={fmtMoney(b.rentCollected, cur(b))} />
-                    <Metric tone="amber" icon={<Wallet size={20} />} label={t("Maintenances gardées")} value={fmtMoney(b.maintenanceKept, cur(b))} />
+                    <Metric tone="amber" icon={<Wallet size={20} />} label={t("Compte maintenance (apports − maintenances payées)")} value={fmtMoney("-" + String(b.maintenanceKept).replace(/^-/, ""), cur(b))} />
                     <Metric tone="brand" icon={<HandCoins size={20} />} label={t("Déjà remis")} value={fmtMoney(b.remitted, cur(b))} />
                     <Metric tone="green" icon={<HandCoins size={20} />} label={t("Reste à remettre")} value={fmtMoney(b.remaining, cur(b))}
                       valueColor={toCents(b.remaining, true) < 0 ? "#be123c" : undefined} />

@@ -98,8 +98,9 @@ export class OwnerRemittanceService {
   /**
    * Reste a remettre par devise =
    *   soldes d ouverture + loyers encaisses (biens du proprietaire, depuis le debut du mandat)
-   *   - maintenances payees paid_by = owner_kept (versements actifs, jamais planned_amount)
    *   - remises deja faites (status 'true').
+   * Les maintenances payees (paid_by = owner_kept) ne sont PAS deduites du loyer (decision du proprietaire) :
+   * maintenanceKept reste fourni a titre d information (compte maintenance = apports - maintenances payees).
    */
   async computeBalances(db: Db, owner: typeof realEstateOwners.$inferSelect, orgId: number): Promise<CurrencyBalance[]> {
     const start = OwnerRemittanceService.startDateOf(owner);
@@ -221,7 +222,7 @@ export class OwnerRemittanceService {
           rentCollected: fromCents(b.rent),
           maintenanceKept: fromCents(b.maint),
           remitted: fromCents(b.remitted),
-          remaining: fromCents(b.opening + b.rent - b.maint - b.remitted),
+          remaining: fromCents(b.opening + b.rent - b.remitted),
         };
       });
   }

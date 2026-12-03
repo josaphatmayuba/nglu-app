@@ -88,7 +88,7 @@ describe("toCents / fromCents", () => {
 });
 
 describe("OwnerRemittanceService.getBalance", () => {
-  it("reste = ouverture + loyers - maintenances gardees - remises, par devise, avec la devise", async () => {
+  it("reste = ouverture + loyers - remises (maintenances non deduites), par devise, avec la devise", async () => {
     const { svc } = setup();
     const res = await svc.getBalance(9, 1);
     expect(res.startDate).toBe("2026-01-01");
@@ -99,7 +99,7 @@ describe("OwnerRemittanceService.getBalance", () => {
       rentCollected: "1000.10",
       maintenanceKept: "200.05",
       remitted: "300.00",
-      remaining: "600.05",
+      remaining: "800.10",
     });
     const cdf = res.balances.find((b) => b.currencyId === 2)!;
     expect(cdf).toMatchObject({ currencyCode: "CDF", remaining: "500.00" });
@@ -129,19 +129,19 @@ describe("OwnerRemittanceService.getBalance", () => {
 describe("OwnerRemittanceService.createRemittance", () => {
   it("bloque une remise superieure au reste (centime pres)", async () => {
     const { svc, ledger } = setup();
-    await expect(svc.createRemittance(9, dto({ amount: 600.06 }) as any, 1, 5)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.createRemittance(9, dto({ amount: 800.11 }) as any, 1, 5)).rejects.toBeInstanceOf(BadRequestException);
     expect(ledger.post).not.toHaveBeenCalled();
   });
 
   it("accepte exactement le reste, ecrit debit remise / credit tresorerie, cle d idempotence", async () => {
     const { svc, ledger, inserts, updates } = setup();
-    const res = await svc.createRemittance(9, dto({ amount: 600.05, kept_amount: 10 }) as any, 1, 5);
-    expect(res).toMatchObject({ id: 55, amount: "600.05", keptAmount: "10.00", remainingAfter: "0.00", journalEntryId: 321 });
+    const res = await svc.createRemittance(9, dto({ amount: 800.10, kept_amount: 10 }) as any, 1, 5);
+    expect(res).toMatchObject({ id: 55, amount: "800.10", keptAmount: "10.00", remainingAfter: "0.00", journalEntryId: 321 });
     const call = ledger.post.mock.calls[0];
     expect(call[0]).toMatchObject({ sourceModule: "owner_remittance", idempotencyKey: "owner-remittance:55", currencyId: 1 });
     expect(call[0].lines.map((l: any) => l.side)).toEqual(["DEBIT", "CREDIT"]);
     expect(call[1]).toBe(1);
-    expect(inserts[0].values).toMatchObject({ organizationId: 1, ownerId: 9, amount: "600.05", status: "true" });
+    expect(inserts[0].values).toMatchObject({ organizationId: 1, ownerId: 9, amount: "800.10", status: "true" });
     expect(updates.some((u) => u.table === realEstateOwnerRemittances && u.set.journalEntryId === 321)).toBe(true);
   });
 
@@ -247,7 +247,7 @@ describe("Syndic exclu du reste a remettre (migration 0348)", () => {
     const res = await svc.getBalance(9, 1);
     const usd = res.balances.find((b) => b.currencyId === 1)!;
     expect(usd.rentCollected).toBe("1000.10");
-    expect(usd.remaining).toBe("600.05");
+    expect(usd.remaining).toBe("800.10");
     // Aucune requete sur les tables du syndic : le reste a remettre ne lit que real_estate_rent_payments.
     expect(queries.some((q) => feeTables.includes(q.table as any))).toBe(false);
     expect(queries.some((q) => q.table === realEstateRentPayments)).toBe(true);
