@@ -338,7 +338,8 @@ export class FundsService {
     const funds = await this.db
       .select()
       .from(realEstatePropertyFunds)
-      .where(eq(realEstatePropertyFunds.organizationId, orgId))
+      // Les comptes maintenance (par proprietaire) ne sont pas des fonds syndic : exclus de cette liste.
+      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), sql`${realEstatePropertyFunds.type} <> 'maintenance'`))
       .orderBy(asc(realEstatePropertyFunds.name));
     if (!funds.length) return [];
     const links = await this.db
