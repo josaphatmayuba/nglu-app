@@ -20,7 +20,8 @@ import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
 import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { PropertyManagementService } from "../property-management/property-management.service";
-import type { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
+import { FundsService } from "../real-estate-funds/funds.service";
+import type { CreateOwnerRemittanceDto, CreateMaintenanceDepositDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
 
 type Db = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -49,6 +50,15 @@ export function fromCents(cents: bigint): string {
   return `${neg ? "-" : ""}${whole.toString()}.${frac}`;
 }
 
+export interface MaintenanceAccountBalance {
+  currencyId: number;
+  currencyCode: string | null;
+  currencySymbol: string | null;
+  deposits: string;
+  paid: string;
+  balance: string;
+}
+
 export interface CurrencyBalance {
   currencyId: number;
   currencyCode: string | null;
@@ -67,6 +77,8 @@ export class OwnerRemittanceService {
     private readonly ledger: LedgerService,
     // Sous-caisses par activite (route "domus:cash"). Optionnel : repli sur un resolveur local.
     @Optional() private readonly treasuryResolver?: TreasuryResolver,
+    // Compte maintenance du proprietaire (fonds de type maintenance).
+    @Optional() private readonly funds?: FundsService,
   ) {}
 
   private _treasury?: TreasuryResolver;
@@ -227,9 +239,68 @@ export class OwnerRemittanceService {
       });
   }
 
+  private ownerLabel(owner: typeof realEstateOwners.$inferSelect) {
+    return String(owner.displayName || `Proprietaire ${owner.id}`).trim();
+  }
+
+  /** Compte maintenance : apports (credits) - maintenances payees depuis ce compte (debits), par devise. */
+  async getMaintenanceAccount(db: Db, ownerId: number, orgId: number) {
+    if (!this.funds) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
+    const fund = await this.funds.findOwnerMaintenanceFund(db as any, ownerId, orgId);
+    if (!fund) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
+    const totals = await this.funds.currencyTotals(db as any, Number(fund.id), orgId);
+    const ids = totals.map((t) => t.currencyId);
+    const curRows = ids.length
+      ? await db.select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol }).from(currencies).where(inArray(currencies.id, ids))
+      : [];
+    return {
+      fundId: Number(fund.id),
+      balances: totals
+        .sort((a, b) => a.currencyId - b.currencyId)
+        .map((t) => {
+          const c = curRows.find((x) => Number(x.id) === t.currencyId);
+          return {
+            currencyId: t.currencyId,
+            currencyCode: c?.code ?? null,
+            currencySymbol: c?.symbol ?? null,
+            deposits: fromCents(t.credit),
+            paid: fromCents(t.debit),
+            balance: fromCents(t.credit - t.debit),
+          };
+        }),
+    };
+  }
+
+  /** Apport du proprietaire au compte maintenance : credit du fonds (Debit caisse / Credit Apport maintenance), jamais un revenu. */
+  async addMaintenanceDeposit(ownerId: number, dto: CreateMaintenanceDepositDto, orgId: number, userId: number) {
+    if (!this.funds) throw new BadRequestException("Fonds indisponibles.");
+    const funds = this.funds;
+    const result = await this.db.transaction(async (tx) => {
+      const owner = await this.getOwner(tx, ownerId, orgId, true);
+      const fund = await funds.ensureOwnerMaintenanceFund(tx, ownerId, this.ownerLabel(owner), orgId);
+      return funds.recordMovement(tx, {
+        fundId: Number(fund.id),
+        orgId,
+        direction: "credit",
+        amount: dto.amount,
+        currencyId: dto.currency_id,
+        movementDate: dto.date,
+        sourceType: "owner_deposit",
+        sourceId: null,
+        paymentMethod: dto.payment_method,
+        note: dto.note ?? null,
+        userId,
+      });
+    });
+    return { movement: result.movement, account: await this.getMaintenanceAccount(this.db, ownerId, orgId) };
+  }
+
   async getBalance(ownerId: number, orgId: number) {
     const owner = await this.getOwner(this.db, ownerId, orgId);
+    const maintenanceAccount = await this.getMaintenanceAccount(this.db, ownerId, orgId);
     return {
+      maintenanceFundId: maintenanceAccount.fundId,
+      maintenanceAccount: maintenanceAccount.balances,
       ownerId: owner.id,
       isSelfOwned: Number(owner.isSelfOwned) === 1,
       is_self_owned: Number(owner.isSelfOwned) === 1,

@@ -2269,6 +2269,13 @@
       "when": 1784448000000,
       "tag": "0349_syndic_fund_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 324,
+      "version": "5",
+      "when": 1784534400000,
+      "tag": "0350_owner_maintenance_fund",
+      "breakpoints": true
     }
   ]
 }

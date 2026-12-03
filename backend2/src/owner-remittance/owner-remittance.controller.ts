@@ -8,7 +8,7 @@ import { Permissions } from "../auth/decorators/permissions.decorator";
 import { DomusPropertyGuard } from "../auth/guards/domus-property.guard";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { PermissionsGuard } from "../auth/guards/permissions.guard";
-import { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto, VoidOwnerRemittanceDto } from "./dto/owner-remittance.dto";
+import { CreateMaintenanceDepositDto, CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto, VoidOwnerRemittanceDto } from "./dto/owner-remittance.dto";
 import { OwnerRemittanceService } from "./owner-remittance.service";
 
 // Un utilisateur limite a certains biens ne voit pas le compte proprietaire (il couvre tous les biens du proprietaire).
@@ -41,6 +41,20 @@ export class OwnerRemittanceController {
   ) {
     assertFullScope(scope);
     return this.service.updateSettings(id, body, orgId);
+  }
+
+  // Apport au compte maintenance du proprietaire (cree le compte a la premiere utilisation).
+  @Post(":id/maintenance-deposits")
+  @Permissions("create-propertyManagement")
+  maintenanceDeposit(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: CreateMaintenanceDepositDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    assertFullScope(scope);
+    return this.service.addMaintenanceDeposit(id, body, orgId, userId);
   }
 
   @Get(":id/opening-balances")

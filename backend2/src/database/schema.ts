@@ -1389,6 +1389,8 @@ export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", 
   allowNegative: tinyint("allow_negative").default(0).notNull(),
   // Gestionnaire syndic du fonds (migration 0348) ; une personne peut gerer plusieurs fonds.
   managerUserId: bigint("manager_user_id", { mode: "number" }),
+  // Compte maintenance d un proprietaire : type = maintenance, owner_id renseigne (migration 0350).
+  ownerId: bigint("owner_id", { mode: "number" }),
   // Declarations du gestionnaire soumises a approbation (migration 0348).
   requireApproval: tinyint("require_approval").default(1).notNull(),
   isActive: tinyint("is_active").default(1).notNull(),

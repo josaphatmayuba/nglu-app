@@ -253,3 +253,38 @@ describe("Syndic exclu du reste a remettre (migration 0348)", () => {
     expect(queries.some((q) => q.table === realEstateRentPayments)).toBe(true);
   });
 });
+
+describe("Compte maintenance du proprietaire", () => {
+  function withFunds() {
+    const { svc } = setup();
+    const funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      ensureOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      currencyTotals: jest.fn().mockResolvedValue([{ currencyId: 1, credit: BigInt(50000), debit: BigInt(12005) }]),
+      recordMovement: jest.fn().mockResolvedValue({ movement: { id: 5, amount: "500.00" }, idempotent: false }),
+    };
+    (svc as any).funds = funds;
+    return { svc, funds };
+  }
+
+  it("solde = apports - maintenances payees depuis le compte, par devise, 2 decimales, avec la devise", async () => {
+    const { svc } = withFunds();
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceFundId).toBe(77);
+    expect(res.maintenanceAccount).toEqual([
+      { currencyId: 1, currencyCode: "USD", currencySymbol: "$", deposits: "500.00", paid: "120.05", balance: "379.95" },
+    ]);
+    // Le reste a remettre ne depend pas du compte maintenance.
+    expect(res.balances.find((b: any) => b.currencyId === 1)!.remaining).toBe("800.10");
+  });
+
+  it("apport = credit owner_deposit du fonds maintenance (pas de revenu)", async () => {
+    const { svc, funds } = withFunds();
+    const out = await svc.addMaintenanceDeposit(9, { date: "2026-12-03", currency_id: 1, amount: 500, payment_method: "cash" } as any, 1, 4);
+    expect(funds.ensureOwnerMaintenanceFund).toHaveBeenCalledWith(expect.anything(), 9, "Mme X", 1);
+    expect(funds.recordMovement).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      fundId: 77, orgId: 1, direction: "credit", sourceType: "owner_deposit", currencyId: 1, amount: 500,
+    }));
+    expect(out.account.balances[0].balance).toBe("379.95");
+  });
+});
