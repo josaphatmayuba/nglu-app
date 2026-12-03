@@ -16,6 +16,8 @@ import { ContractsPublicController } from "./contracts-public.controller";
 import { ContractsService } from "./contracts.service";
 import { InspectionsService } from "./inspections.service";
 import { LeaseAllocationService } from "./lease-allocation.service";
+import { LeaseFeesController } from "./lease-fees.controller";
+import { LeaseSyndicService } from "./lease-syndic.service";
 import { PropertyManagementController } from "./property-management.controller";
 import { PropertyManagementPublicController } from "./property-management-public.controller";
 import { PropertyManagementService } from "./property-management.service";
@@ -54,10 +56,12 @@ import { WhatsappClientService } from "../whatsapp-client/whatsapp-client.servic
     ContractTemplatesController,
     AnnouncementsController,
     SyndicChargesController,
+    LeaseFeesController,
   ],
   providers: [
     PropertyManagementService,
     LeaseAllocationService,
+    LeaseSyndicService,
     ObjectStorageService,
     ContractsService,
     InspectionsService,

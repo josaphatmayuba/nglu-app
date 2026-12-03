@@ -1075,9 +1075,9 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   /**
    * Paie payee par un fonds syndic. Dans UNE transaction : passage a payee (conditionnel au statut
    * "validated", donc un 2e appel ne rejoue rien), debit du fonds (recordMovement : solde insuffisant
-   * => 400 et la paie reste non payee) et ecriture comptable debit charge Salary / credit passif
-   * "Fonds syndic" (le mouvement du fonds solde ce passif contre le Compte syndic : meme schema que
-   * les charges P3, aucune sortie de caisse). Montant = net a payer, jamais arrondi.
+   * => 400 et la paie reste non payee). Ecriture = celle du mouvement seule (debit passif Fonds syndic /
+   * credit caisse du fonds) : aucune charge Salary au resultat de l org, aucune sortie de la caisse de l org.
+   * Montant = net a payer, jamais arrondi.
    */
   private async payPayrollFromFund(id: number, current: Record<string, any>, paidBy: number | null | undefined, orgId: number | undefined, paymentMethod?: string | null) {
     if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
@@ -1087,8 +1087,6 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     if (!currencyId) throw new BadRequestException("La devise du bulletin est obligatoire pour un paiement par fonds.");
     if (!(Number(current.netSalary) > 0)) throw new BadRequestException("Le net a payer doit etre strictement positif.");
     await this.funds.assertFundUsable(fundId, org);
-    const expenseId = await this.resolveSalaryExpenseAccount(org);
-    const creditId = await this.funds.counterpartAccountId(this.db, fundId, org);
     const today = new Date().toISOString().slice(0, 10);
     await this.db.transaction(async (tx) => {
       const upd: any = await tx.update(hrPayrolls).set({
@@ -1110,26 +1108,13 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
         sourceId: id,
         propertyId: null,
         paymentMethod: paymentMethod ?? null,
-        note: `Paie ${current.period} - bulletin #${id}`,
+        // Nature conservee sur le mouvement : salaire paye par le fonds (aucune charge Salary au resultat de l org).
+        note: `[salaire] Paie ${current.period} - bulletin #${id}`,
         userId: paidBy ?? null,
       });
-      await this.ledger.post(
-        {
-          date: today,
-          reference: `PAYROLL-FUND-${id}`,
-          particulars: `Paie ${current.period} - bulletin #${id} (fonds syndic)`,
-          sourceModule: "hr_payroll_fund",
-          relatedId: String(id),
-          currencyId,
-          idempotencyKey: `payroll-fund:${id}`,
-          lines: [
-            { accountId: expenseId, side: "DEBIT", amount: Number(current.netSalary), description: "Salary expense" },
-            { accountId: creditId, side: "CREDIT", amount: Number(current.netSalary), description: "Fonds syndic" },
-          ],
-        },
-        org,
-        paidBy ?? undefined,
-      );
+      // Plus d ecriture charge Salary / Fonds syndic (hr_payroll_fund) : la paie payee par le fonds est
+      // l argent des locataires, comptabilisee par le seul mouvement du fonds (debit passif / credit caisse du fonds).
+      // Les anciennes ecritures payroll-fund:<id> restent contre-passees a la suppression (deletePayroll).
     });
     return this.findPayroll(id, org);
   }

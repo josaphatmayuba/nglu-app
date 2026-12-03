@@ -21,6 +21,7 @@ function makeService(queue: any[][], opts: { roleRow?: any } = {}) {
     const result = queue.shift() ?? [];
     const b: any = {
       from: () => b,
+      innerJoin: () => b,
       where: (c: any) => {
         if (c) whereSql.push(dialect.sqlToQuery(c).sql);
         return b;
@@ -316,5 +317,69 @@ describe("FundsService.update", () => {
     ]);
     await expect(svc.update(5, { isActive: false }, 1)).rejects.toThrow(/solde non nul/);
     expect(updates).toHaveLength(0);
+  });
+});
+
+describe("FundsService : syndic des locataires (migration 0348)", () => {
+  const syndicIn = {
+    fundId: 5,
+    orgId: 1,
+    direction: "credit" as const,
+    amount: "400.00",
+    currencyId: 1,
+    movementDate: "2026-11-05",
+    sourceType: "deposit_syndic",
+    sourceId: 31,
+  };
+
+  it("credit avec origine (caution) : 4 lignes equilibrees dans la MEME ecriture", async () => {
+    const { svc, ledger } = makeService([[fund()], [], [{ id: 1 }]]);
+    await svc.recordMovement((svc as any).db, {
+      ...syndicIn,
+      fundingLines: { debitAccountId: 40, creditAccountId: 41, debitLabel: "Caution affectee au syndic" },
+    });
+    const lines = ledger.post.mock.calls[0][0].lines;
+    expect(lines).toEqual([
+      expect.objectContaining({ accountId: 11, side: "DEBIT", amount: 400 }),
+      expect.objectContaining({ accountId: 12, side: "CREDIT", amount: 400 }),
+      expect.objectContaining({ accountId: 40, side: "DEBIT", amount: 400, description: "Caution affectee au syndic" }),
+      expect.objectContaining({ accountId: 41, side: "CREDIT", amount: 400 }),
+    ]);
+  });
+
+  it("lignes d origine sur un debit : refus 400, rien d ecrit", async () => {
+    const { svc, inserts, ledger } = makeService([[fund()], [], [{ id: 1 }]]);
+    await expect(
+      svc.recordMovement((svc as any).db, { ...syndicIn, direction: "debit", fundingLines: { debitAccountId: 40, creditAccountId: 41 } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(inserts).toHaveLength(0);
+    expect(ledger.post).not.toHaveBeenCalled();
+  });
+
+  it("fundForProperty : fonds du bien (propre ou partage actif), sinon 400", async () => {
+    const own = fund({ id: 7, scope: "property", propertyId: 3 });
+    const shared = fund({ id: 8, scope: "shared" });
+    let ctx = makeService([[own, shared], [{ fundId: 8 }]]);
+    await expect(ctx.svc.fundForProperty(3, 1)).rejects.toThrow(/Plusieurs fonds/);
+    ctx = makeService([[own, shared], [{ fundId: 8 }]]);
+    await expect(ctx.svc.fundForProperty(3, 1, 8)).resolves.toMatchObject({ id: 8 });
+    ctx = makeService([[own, shared], []]);
+    await expect(ctx.svc.fundForProperty(4, 1, 7)).rejects.toThrow(/ne couvre pas/);
+    ctx = makeService([[own], []]);
+    await expect(ctx.svc.fundForProperty(3, 1)).resolves.toMatchObject({ id: 7 });
+    expect(ctx.whereSql[0]).toMatch(/organization_id/);
+  });
+
+  it("caisse du fonds : sous-compte Asset nomme Caisse..., refuse si mouvements actifs", async () => {
+    // lock fonds, sous-compte, mouvements actifs
+    let ctx = makeService([[fund()], [{ name: "Caisse syndic Montfleury", rootName: "Asset" }], []]);
+    await ctx.svc.update(5, { treasurySubAccountId: 60 } as any, 1).catch(() => undefined);
+    expect(ctx.updates.find((u) => u.table === realEstatePropertyFunds)?.set).toEqual({ treasurySubAccountId: 60 });
+    ctx = makeService([[fund()], [{ name: "Banque syndic", rootName: "Asset" }]]);
+    await expect(ctx.svc.update(5, { treasurySubAccountId: 60 } as any, 1)).rejects.toThrow(/Caisse/);
+    ctx = makeService([[fund()], [{ name: "Caisse syndic", rootName: "Liability" }]]);
+    await expect(ctx.svc.update(5, { treasurySubAccountId: 60 } as any, 1)).rejects.toThrow(/actif/);
+    ctx = makeService([[fund()], [{ name: "Caisse syndic", rootName: "Asset" }], [{ id: 1 }]]);
+    await expect(ctx.svc.update(5, { treasurySubAccountId: 60 } as any, 1)).rejects.toThrow(/deja des mouvements/);
   });
 });

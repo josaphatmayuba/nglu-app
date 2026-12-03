@@ -65,6 +65,13 @@ export class UpdateFundDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({ description: "Sous-caisse du fonds (sous-compte Asset dont le nom commence par Caisse, ex. Caisse syndic Montfleury). Modifiable seulement tant que le fonds n a aucun mouvement actif." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  treasurySubAccountId?: number;
 }
 
 export class SetFundPropertiesDto {

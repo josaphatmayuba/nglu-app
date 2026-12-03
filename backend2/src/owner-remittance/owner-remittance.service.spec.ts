@@ -3,6 +3,8 @@ import { MySqlDialect } from "drizzle-orm/mysql-core";
 import {
   accounts,
   currencies,
+  realEstateFundMovements,
+  realEstateLeaseFeePayments,
   realEstateMaintenanceCostPayments,
   realEstateOwnerOpeningBalances,
   realEstateOwnerRemittances,
@@ -235,5 +237,19 @@ describe("OwnerRemittanceService.voidRemittance", () => {
     (svc as any).db = makeDb(new Map([[realEstateOwnerRemittances, [{ id: 4, organizationId: 1, ownerId: 9, status: "false" }]]])).db;
     await expect(svc.voidRemittance(9, 4, "x", 1)).rejects.toBeInstanceOf(ConflictException);
     await expect(svc.voidRemittance(9, 4, "x", 2)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe("Syndic exclu du reste a remettre (migration 0348)", () => {
+  it("les paiements syndic (frais de bail + mouvements du fonds) ne comptent ni en loyers ni en reste", async () => {
+    const { svc, queries } = setup();
+    const feeTables = [realEstateLeaseFeePayments, realEstateFundMovements];
+    const res = await svc.getBalance(9, 1);
+    const usd = res.balances.find((b) => b.currencyId === 1)!;
+    expect(usd.rentCollected).toBe("1000.10");
+    expect(usd.remaining).toBe("600.05");
+    // Aucune requete sur les tables du syndic : le reste a remettre ne lit que real_estate_rent_payments.
+    expect(queries.some((q) => feeTables.includes(q.table as any))).toBe(false);
+    expect(queries.some((q) => q.table === realEstateRentPayments)).toBe(true);
   });
 });

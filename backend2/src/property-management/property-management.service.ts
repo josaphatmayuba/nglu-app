@@ -12,6 +12,7 @@ import {
   accounts,
   appSettings,
   currencies,
+  realEstateLeaseFees,
   customers,
   emailTemplates,
   realEstateContracts,
@@ -117,6 +118,8 @@ import { ObjectStorageService } from "./object-storage.service";
 import { LeaseAllocationService, type ExplicitAllocation } from "./lease-allocation.service";
 import { buildRentBookExtras } from "./rent-book-extras";
 import { isLeaseFlagged } from "./lease-allocation";
+import { LeaseSyndicService } from "./lease-syndic.service";
+import { cents as syndicCents, money as syndicMoney, planSyndicSplit, type SyndicAllocation } from "./lease-syndic";
 import { planDepositApplication, monthsLabelFromLines, eligibleDues, type DepositDueInput } from "./deposit-rent-application";
 import { TenantPortalService } from "./tenant-portal.service";
 import { joinRecipientNames, OwnerNotificationsService } from "./owner-notifications.service";
@@ -205,6 +208,8 @@ export class PropertyManagementService implements OnModuleInit {
     @Optional() private readonly funds?: FundsService,
     // Sous-caisses par activite (route "domus:cash"). Optionnel : repli sur un resolveur local.
     @Optional() private readonly treasuryResolver?: TreasuryResolver,
+    // Syndic mensuel par bail (migration 0348) : part syndic des encaissements versee au fonds du batiment.
+    @Optional() private readonly leaseSyndic?: LeaseSyndicService,
   ) {}
 
   private _treasury?: TreasuryResolver;
@@ -3393,6 +3398,18 @@ export class PropertyManagementService implements OnModuleInit {
   async createPayment(input: CreateRentPaymentDto, orgId: number, proof?: any, publicApiBase?: string, userId?: number, propertyScope: "all" | number[] = "all") {
     const lease = await this.getLeaseOrThrow(input.leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    // Part syndic (bail avec syndic) : INCLUSE dans amount, versee au fonds du batiment, jamais du loyer.
+    // Sans syndicAmount : null, comportement inchange. Validee AVANT toute ecriture.
+    const syndicPart = await this.resolveSyndicPart(lease, orgId, {
+      totalAmount: input.amount,
+      syndicAmount: input.syndicAmount,
+      date: input.paymentDate,
+      currencyId: (input as any).currencyId ?? (lease as any).currencyId ?? null,
+    });
+    const rentInputAmount = syndicPart ? Number(syndicMoney(syndicCents(input.amount) - syndicPart.cents)) : input.amount;
+    if (syndicPart && !(rentInputAmount > 0)) {
+      throw new BadRequestException({ code: "SYNDIC_ONLY", message: "Le paiement doit comporter une part loyer : un syndic seul ne passe pas par l encaissement de loyer." });
+    }
     // Bail termine : encaisser une dette d'ancien locataire exige une confirmation explicite
     // et ne peut pas depasser le solde (plafonne a la sortie). apply-to-rent n'appelle pas createPayment.
     if ((lease as any).status === "ended") {
@@ -3401,7 +3418,7 @@ export class PropertyManagementService implements OnModuleInit {
       }
       const bal = (await loadEndedLeaseBalances(this.db, orgId, [Number(lease.id)])).get(Number(lease.id));
       const balMinor = bal?.balanceMinor ?? 0;
-      const payMinor = toMinor(input.amount, bal?.decimals ?? 2);
+      const payMinor = toMinor(rentInputAmount, bal?.decimals ?? 2);
       if (!bal || payMinor > balMinor) {
         throw new BadRequestException(`Le montant depasse le solde de ${bal ? bal.balance : "0.00"} ${bal?.currency.symbol || bal?.currency.code || ""}`.trim());
       }
@@ -3410,7 +3427,7 @@ export class PropertyManagementService implements OnModuleInit {
     // Registre d'imputations (bail flagge seulement) : valider l'imputation explicite AVANT toute ecriture.
     const allocFlagged = isLeaseFlagged(lease);
     if (allocFlagged && input.allocationMode === "manual") {
-      await this.leaseAllocations.validateExplicit(lease.id, orgId, input.allocations, Number(input.amount));
+      await this.leaseAllocations.validateExplicit(lease.id, orgId, input.allocations, Number(rentInputAmount));
     }
     // Un bail ne « démarre » pas tant que le locataire n'a pas signé : on
     // refuse d'enregistrer un paiement si le contrat lié n'est pas signé.
@@ -3431,10 +3448,17 @@ export class PropertyManagementService implements OnModuleInit {
     // Prorata actif : un seul arrondi (decimales de la devise du bail) AVANT
     // transaction / ledger / table plate, pour qu'ils restent identiques.
     const payAmount = (lease as any).rentProrationEnabled
-      ? roundMoney(Number(input.amount), await this.currencyDecimals(paymentCurrencyId))
-      : input.amount;
+      ? roundMoney(Number(rentInputAmount), await this.currencyDecimals(paymentCurrencyId))
+      : rentInputAmount;
 
-    const [transactionResult] = await this.db.insert(transactions).values({
+    // Taxe par bail (incluse/informative) : on enregistre la part de taxe
+    // contenue dans le paiement, sans changer le montant payé.
+    const taxAmt = this.computeInclusiveTax(Number(payAmount), lease as any);
+
+    // Lignes du paiement (loyer seul). Avec part syndic : MEME transaction que les lignes de frais
+    // et le mouvement du fonds (un echec syndic annule tout le paiement).
+    const writeRentRows = async (exec: any): Promise<number> => {
+    const [transactionResult] = await exec.insert(transactions).values({
       organizationId: orgId,
       date: new Date(input.paymentDate),
       debitId,
@@ -3449,11 +3473,7 @@ export class PropertyManagementService implements OnModuleInit {
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
 
-    // Taxe par bail (incluse/informative) : on enregistre la part de taxe
-    // contenue dans le paiement, sans changer le montant payé.
-    const taxAmt = this.computeInclusiveTax(Number(payAmount), lease as any);
-
-    const [paymentResult] = await this.db.insert(realEstateRentPayments).values({
+    const [paymentResult] = await exec.insert(realEstateRentPayments).values({
       organizationId: orgId,
       leaseId: lease.id,
       currencyId: paymentCurrencyId,
@@ -3471,13 +3491,13 @@ export class PropertyManagementService implements OnModuleInit {
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
 
-    const paymentId = Number(paymentResult.insertId);
+    const newPaymentId = Number(paymentResult.insertId);
 
     // Comptabilisation de la part de taxe (type dédié "Real Estate Tax").
     if (taxAmt != null && taxAmt > 0) {
       const taxType = await this.getRealEstateTaxTypeOptional(orgId);
       if (taxType) {
-        await this.db.insert(transactions).values({
+        await exec.insert(transactions).values({
           organizationId: orgId,
           date: new Date(input.paymentDate),
           debitId: taxType.debitAccountId,
@@ -3493,6 +3513,26 @@ export class PropertyManagementService implements OnModuleInit {
         });
       }
     }
+    return newPaymentId;
+    };
+
+    let syndic: Awaited<ReturnType<LeaseSyndicService["recordSyndicPart"]>> = null;
+    const paymentId = syndicPart
+      ? await this.db.transaction(async (tx) => {
+          const id = await writeRentRows(tx);
+          syndic = await this.leaseSyndic!.recordSyndicPart(tx, {
+            lease: lease as any,
+            orgId,
+            allocations: syndicPart.allocations,
+            currencyId: syndicPart.currencyId,
+            date: input.paymentDate,
+            method: input.method ?? "cash",
+            rentPaymentId: id,
+            userId: userId ?? null,
+          });
+          return id;
+        })
+      : await writeRentRows(this.db);
 
     // Ecriture comptable moderne (partie double) via LedgerService — dual-write,
     // idempotent par paiement. Loyer + part de taxe regroupes dans une ecriture.
@@ -3538,7 +3578,8 @@ export class PropertyManagementService implements OnModuleInit {
     await this.ownerNotifications.notifyPaymentReceived(paymentId, Number(lease.id), payAmount, orgId);
     const created = await this.findPayment(paymentId);
     // Imputation manuelle demandee mais echouee apres la compta : signalee au client (pas seulement loguee).
-    return allocationWarning && input.allocationMode === "manual" ? { ...(created as any), allocationWarning } : created;
+    const withSyndic = syndic ? { ...(created as any), syndic } : created;
+    return allocationWarning && input.allocationMode === "manual" ? { ...(withSyndic as any), allocationWarning } : withSyndic;
   }
 
   // Refuse le justificatif envoye par le locataire sur une echeance 'pending'
@@ -4473,11 +4514,13 @@ export class PropertyManagementService implements OnModuleInit {
       if (Math.abs(n - r) > 1e-9) throw new BadRequestException(`${label} : ${decimals} decimales maximum.`);
       return r;
     };
-    const base = { decimals, held, deduction, returned, rent: 0, payable: 0, damages: deduction, totalUnpaid: 0, dctx: null as any, rentPlan: null as any };
+    const base = { decimals, held, deduction, returned, rent: 0, payable: 0, syndic: 0, damages: deduction, totalUnpaid: 0, dctx: null as any, rentPlan: null as any };
     const payable = exact(input.payableAmount, "Montant a payer");
+    // Part syndic de la retenue (optionnelle) : versee au fonds syndic, reduit la part degats.
+    const syndic = exact(input.syndicAmount, "Montant syndic");
     const explicitRent = input.rentAmount == null ? null : exact(input.rentAmount, "Montant impute sur les echeances");
     if (!(deduction > 0)) {
-      if (payable > 0 || (explicitRent ?? 0) > 0) {
+      if (payable > 0 || syndic > 0 || (explicitRent ?? 0) > 0) {
         throw new BadRequestException({ code: "NO_RETENTION", message: "Aucune retenue : rien a imputer ni a mettre en attente de paiement." });
       }
       return base;
@@ -4487,14 +4530,14 @@ export class PropertyManagementService implements OnModuleInit {
       dues: dctx.dues, available: deduction, amount, mode: "auto", terminationDate: dctx.terminationDate, decimals,
     });
     const totalUnpaid = mk(null).totalUnpaid;
-    if (payable > deduction) throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: "Le montant a payer depasse la retenue." });
-    const rent = explicitRent ?? roundMoney(Math.min(totalUnpaid, deduction - payable), decimals);
+    if (roundMoney(payable + syndic, decimals) > deduction) throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: "Le montant a payer depasse la retenue." });
+    const rent = explicitRent ?? roundMoney(Math.min(totalUnpaid, deduction - payable - syndic), decimals);
     if (rent > totalUnpaid) throw new BadRequestException({ code: "RENT_EXCEEDS_UNPAID", message: "Le montant impute depasse le total des loyers impayes." });
-    if (roundMoney(rent + payable, decimals) > deduction) {
+    if (roundMoney(rent + payable + syndic, decimals) > deduction) {
       throw new BadRequestException({ code: "RETENTION_EXCEEDED", message: "Loyers imputes + montant a payer depassent la retenue." });
     }
-    const damages = roundMoney(deduction - rent - payable, decimals);
-    return { ...base, rent, payable, damages, totalUnpaid, dctx, rentPlan: rent > 0 ? mk(rent) : null };
+    const damages = roundMoney(deduction - rent - payable - syndic, decimals);
+    return { ...base, rent, payable, syndic, damages, totalUnpaid, dctx, rentPlan: rent > 0 ? mk(rent) : null };
   }
 
   /** Apercu SANS ecriture de la restitution de caution (repartition retenue / rendu). */
@@ -4513,6 +4556,13 @@ export class PropertyManagementService implements OnModuleInit {
       .limit(1);
     if (!dep) throw new BadRequestException("Aucune caution détenue à restituer pour ce bail.");
     const p = await this.planDepositReturn(lease, dep, input, orgId);
+    const syndicPart = p.syndic > 0
+      ? await this.resolveSyndicPart(lease, orgId, {
+          syndicAmount: p.syndic,
+          date: String(input.returnDate ?? this.formatDateOnly(new Date())).slice(0, 10),
+          currencyId: (dep as any).currencyId ?? (lease as any).currencyId ?? null,
+        })
+      : null;
     // Sans retenue, les impayes sont quand meme listes (information) ; devise differente : non proposes.
     let totalUnpaid = p.totalUnpaid;
     let dues: any[] = [];
@@ -4537,6 +4587,7 @@ export class PropertyManagementService implements OnModuleInit {
       allocations: p.rentPlan?.allocations ?? [],
       warnings: p.rentPlan?.warnings ?? [],
       dues,
+      ...(syndicPart ? { syndicAmount: p.syndic, syndic: this.syndicPartView(syndicPart) } : {}),
     };
   }
 
@@ -4568,10 +4619,14 @@ export class PropertyManagementService implements OnModuleInit {
 
     // Disponible = caution detenue - part deja imputee sur des loyers (le passif correspondant est deja solde).
     const plan = await this.planDepositReturn(lease, deposit, input, orgId);
-    const { returned, rent, payable, damages } = plan;
+    const { returned, rent, payable, damages, syndic } = plan;
     const keptDeduction = roundMoney(payable + damages, plan.decimals);
     const returnDay = String(input.returnDate).slice(0, 10);
     const ref = lease.reference || lease.id;
+    // Part syndic validee AVANT toute ecriture (bail avec syndic, <= syndic restant du).
+    const syndicPart = syndic > 0
+      ? await this.resolveSyndicPart(lease, orgId, { syndicAmount: syndic, date: returnDay, currencyId: (deposit as any).currencyId ?? (lease as any).currencyId ?? null })
+      : null;
 
     // Restitution : on solde le passif « Tenant Deposits » (débit) ; la part rendue
     // sort de Caisse/Banque (crédit), les degats creditent la maintenance, la part a payer un passif.
@@ -4582,6 +4637,42 @@ export class PropertyManagementService implements OnModuleInit {
     const payableLabel = ((input.payableLabel || "").trim()) || `Facture a payer (retenue caution bail ${ref})`;
     const payableAccount = payable > 0 ? await this.getOrCreateLiabilitySubAccount("Factures a payer", orgId) : null;
     const prep = rent > 0 ? await this.prepareDepositRentPosting(lease, rent, orgId) : null;
+
+    // Part syndic EN PREMIER, dans UNE transaction : reservation (cumul rent_applied_amount, invariant
+    // amount = rentApplied + returned + deduction conserve, non reclassable) + lignes de frais + mouvement
+    // credit du fonds. Ecriture : debit caisse du fonds / credit passif Fonds syndic + debit Tenant Deposits /
+    // credit Caisse (l argent retenu passe de la caisse de l org a celle du fonds). Echec = rien d ecrit.
+    let syndicResult: Awaited<ReturnType<LeaseSyndicService["recordSyndicPart"]>> = null;
+    if (syndicPart) {
+      const syndicCash = await this.resolveRoutedTreasuryAccount(orgId, "cash");
+      syndicResult = await this.db.transaction(async (tx) => {
+        const res: any = await tx
+          .update(realEstateSecurityDeposits)
+          .set({ rentAppliedAmount: sql`${realEstateSecurityDeposits.rentAppliedAmount} + ${this.money(syndic)}`, updatedAt: sql`CURRENT_TIMESTAMP` })
+          .where(and(
+            eq(realEstateSecurityDeposits.id, Number(deposit.id)),
+            eq(realEstateSecurityDeposits.organizationId, orgId),
+            eq(realEstateSecurityDeposits.status, "held"),
+            eq(realEstateSecurityDeposits.isActive, 1),
+            sql`${realEstateSecurityDeposits.amount} - ${realEstateSecurityDeposits.rentAppliedAmount} >= ${this.money(syndic)}`,
+          ));
+        if (Number((Array.isArray(res) ? res[0] : res)?.affectedRows ?? 0) === 0) {
+          throw new ConflictException({ code: "DEPOSIT_CONFLICT", message: "La caution disponible a change : actualisez et recommencez." });
+        }
+        return this.leaseSyndic!.recordSyndicPart(tx, {
+          lease: lease as any,
+          orgId,
+          allocations: syndicPart.allocations,
+          currencyId: syndicPart.currencyId,
+          date: returnDay,
+          method: "deposit",
+          rentPaymentId: null,
+          userId: userId ?? null,
+          note: `Syndic retenu sur caution (restitution) - bail ${ref}`,
+          fundingLines: { debitAccountId: tenantDeposits, creditAccountId: syndicCash, debitLabel: "Retenue caution affectee au syndic", creditLabel: "Transfert vers la caisse du fonds syndic" },
+        });
+      });
+    }
 
     // Part loyers : reservation atomique puis paiement (compensation interne si echec).
     let rentPaymentId: number | null = null;
@@ -4715,7 +4806,7 @@ export class PropertyManagementService implements OnModuleInit {
     const saved: any = await this.findDeposit(deposit.id);
     return {
       ...saved,
-      split: { rentAmount: rent, payableAmount: payable, payableLabel: payable > 0 ? payableLabel : null, damagesAmount: damages, returnedAmount: returned, rentPaymentId },
+      split: { rentAmount: rent, payableAmount: payable, payableLabel: payable > 0 ? payableLabel : null, damagesAmount: damages, returnedAmount: returned, rentPaymentId, ...(syndicResult ? { syndicAmount: syndic, syndic: syndicResult } : {}) },
       allocations: plan.rentPlan?.allocations ?? [],
       warnings,
     };
@@ -4814,6 +4905,14 @@ export class PropertyManagementService implements OnModuleInit {
       terminationDate: ctx.terminationDate,
       decimals: ctx.decimals,
     });
+    const syndicPart = await this.resolveSyndicPart(ctx.lease, orgId, {
+      syndicAmount: input.syndicAmount,
+      date: input.applicationDate ? String(input.applicationDate).slice(0, 10) : this.formatDateOnly(new Date()),
+      currencyId: ctx.currencyId ?? null,
+    });
+    if (syndicPart && syndicCents(plan.amount, "Montant") + syndicPart.cents > syndicCents(ctx.available, "Disponible")) {
+      throw new BadRequestException({ code: "DEPOSIT_INSUFFICIENT", message: `Loyer + syndic depassent la caution disponible (${ctx.available}).` });
+    }
     return {
       leaseId,
       depositId: Number(ctx.dep.id),
@@ -4825,6 +4924,7 @@ export class PropertyManagementService implements OnModuleInit {
       warnings: plan.warnings,
       monthsLabel: plan.monthsLabel,
       dues: eligibleDues(ctx.dues, ctx.terminationDate, ctx.decimals),
+      ...(syndicPart ? { syndic: this.syndicPartView(syndicPart) } : {}),
     };
   }
 
@@ -4880,15 +4980,26 @@ export class PropertyManagementService implements OnModuleInit {
     if (ctx.flagged && mode === "manual") {
       await this.leaseAllocations.validateExplicit(lease.id, orgId, input.allocations, amount);
     }
+    // Part syndic prise sur la caution EN PLUS du loyer (optionnelle ; absente = comportement inchange).
+    const syndicPart = await this.resolveSyndicPart(lease, orgId, { syndicAmount: input.syndicAmount, date: applicationDate, currencyId: ctx.currencyId ?? null });
+    if (syndicPart && !(amount > 0)) {
+      throw new BadRequestException({ code: "SYNDIC_ONLY", message: "Imputation syndic seule : utilisez la restitution de caution (retenue syndic)." });
+    }
+    const syndicAmt = syndicPart ? Number(syndicMoney(syndicPart.cents)) : 0;
+    const reserveAmt = syndicPart ? Number(syndicMoney(syndicCents(amount, "Montant") + syndicPart.cents)) : amount;
+    if (syndicPart && reserveAmt > ctx.available) {
+      throw new BadRequestException({ code: "DEPOSIT_INSUFFICIENT", message: `Loyer + syndic depassent la caution disponible (${ctx.available}).` });
+    }
 
     const prep = await this.prepareDepositRentPosting(lease, amount, orgId);
     const tenantDeposits = await this.getOrCreateLiabilitySubAccount("Tenant Deposits", orgId);
+    const syndicCash = syndicPart ? await this.resolveRoutedTreasuryAccount(orgId, "cash") : null;
 
     // Reservation atomique : echoue (409) si la caution n'a plus assez de disponible.
     const reserved: any = await this.db
       .update(realEstateSecurityDeposits)
       .set({
-        rentAppliedAmount: sql`${realEstateSecurityDeposits.rentAppliedAmount} + ${this.money(amount)}`,
+        rentAppliedAmount: sql`${realEstateSecurityDeposits.rentAppliedAmount} + ${this.money(reserveAmt)}`,
         updatedAt: sql`CURRENT_TIMESTAMP`,
       })
       .where(and(
@@ -4896,7 +5007,7 @@ export class PropertyManagementService implements OnModuleInit {
         eq(realEstateSecurityDeposits.organizationId, orgId),
         eq(realEstateSecurityDeposits.status, "held"),
         eq(realEstateSecurityDeposits.isActive, 1),
-        sql`${realEstateSecurityDeposits.amount} - ${realEstateSecurityDeposits.rentAppliedAmount} >= ${this.money(amount)}`,
+        sql`${realEstateSecurityDeposits.amount} - ${realEstateSecurityDeposits.rentAppliedAmount} >= ${this.money(reserveAmt)}`,
       ));
     if (Number((Array.isArray(reserved) ? reserved[0] : reserved)?.affectedRows ?? 0) === 0) {
       throw new ConflictException({ code: "DEPOSIT_CONFLICT", message: "La caution disponible a change : actualisez et recommencez." });
@@ -4916,15 +5027,44 @@ export class PropertyManagementService implements OnModuleInit {
       txParticulars: input.notes || `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
       ledgerParticulars: `Caution imputee sur loyer — bail ${lease.reference || lease.id}`,
       note: input.notes ? `Payé par la caution — ${input.notes}` : "Payé par la caution",
-      release: () => this.releaseDepositReservation(Number(dep.id), orgId, amount),
+      release: () => this.releaseDepositReservation(Number(dep.id), orgId, reserveAmt),
       logLabel: `applyDepositToRent bail ${leaseId}`,
     });
+
+    // Part syndic : lignes de frais + mouvement credit du fonds, liees au paiement (annulees avec lui).
+    // Ecriture : debit caisse du fonds / credit passif Fonds syndic + debit Tenant Deposits / credit Caisse
+    // (l argent de la caution passe de la caisse de l org a la caisse du fonds). Echec : paiement annule.
+    let syndic: Awaited<ReturnType<LeaseSyndicService["recordSyndicPart"]>> = null;
+    if (syndicPart) {
+      try {
+        syndic = await this.db.transaction((tx) => this.leaseSyndic!.recordSyndicPart(tx, {
+          lease: lease as any,
+          orgId,
+          allocations: syndicPart.allocations,
+          currencyId: syndicPart.currencyId,
+          date: applicationDate,
+          method: "deposit",
+          rentPaymentId: paymentId,
+          userId: userId ?? null,
+          note: `Syndic paye par la caution - bail ${lease.reference || lease.id}`,
+          fundingLines: { debitAccountId: tenantDeposits, creditAccountId: syndicCash!, debitLabel: "Caution affectee au syndic", creditLabel: "Transfert vers la caisse du fonds syndic" },
+        }));
+      } catch (err) {
+        try {
+          await this.voidPayment(paymentId, "Echec de la part syndic", orgId, userId);
+          await this.releaseDepositReservation(Number(dep.id), orgId, syndicAmt);
+        } catch (compErr: any) {
+          this.logger.error(`applyDepositToRent bail ${leaseId}: compensation syndic echouee : ${compErr?.message ?? compErr}`);
+        }
+        throw err;
+      }
+    }
 
     const warnings = [...plan.warnings];
     const w = await this.afterDepositRentPayment(lease, orgId, paymentId, ctx.flagged, mode, input.allocations, userId, applicationDate, `applyDepositToRent bail ${leaseId}`);
     if (w) warnings.push(w);
 
-    const deposit = this.depositSummary(dep, roundMoney(ctx.rentApplied + amount, decimals), decimals);
+    const deposit = this.depositSummary(dep, roundMoney(ctx.rentApplied + reserveAmt, decimals), decimals);
     // SMS locataire optionnel (best-effort). Jamais le recu de paiement standard.
     let sms: { requested: boolean; sent: number } = { requested: false, sent: 0 };
     if (input.notifyTenant !== false) {
@@ -4944,6 +5084,7 @@ export class PropertyManagementService implements OnModuleInit {
       allocations: plan.allocations,
       warnings,
       sms,
+      ...(syndic ? { syndic } : {}),
     };
   }
 
@@ -5149,9 +5290,14 @@ export class PropertyManagementService implements OnModuleInit {
     };
     const amount = exact(input.amount, "Montant impute sur les echeances");
     const payable = exact(input.payableAmount, "Montant a payer");
-    const total = roundMoney(amount + payable, decimals);
+    // Part syndic (optionnelle) de la retenue : versee au fonds syndic, en plus de amount et payable.
+    const syndicAmt = exact(input.syndicAmount, "Montant syndic");
+    const total = roundMoney(amount + payable + syndicAmt, decimals);
     if (!(total > 0)) throw new BadRequestException("Rien a reclasser : montant nul.");
     const applicationDate = input.applicationDate ? String(input.applicationDate).slice(0, 10) : this.formatDateOnly(new Date());
+    const syndicPart = syndicAmt > 0
+      ? await this.resolveSyndicPart(lease, orgId, { syndicAmount: syndicAmt, date: applicationDate, currencyId: ctx.currencyId ?? null })
+      : null;
     const ref = lease.reference || lease.id;
     const payableLabel = (input.payableLabel || "").trim() || `Facture a payer (retenue caution bail ${ref})`;
 
@@ -5247,6 +5393,37 @@ export class PropertyManagementService implements OnModuleInit {
     }
 
     const logLabel = `reclassifyDepositRetention bail ${leaseId}`;
+    // Part syndic EN PREMIER (reservation deja faite) : lignes de frais + mouvement credit du fonds.
+    // Ecriture : debit caisse du fonds / credit passif Fonds syndic + debit Maintenance / credit Caisse :
+    // la retenue creditee a tort en Maintenance (argent reste dans la caisse de l org) est contre-passee
+    // et l argent passe dans la caisse du fonds. Echec : tout le cumul reserve est rendu, rien d ecrit.
+    let syndicResult: Awaited<ReturnType<LeaseSyndicService["recordSyndicPart"]>> = null;
+    if (syndicPart) {
+      try {
+        const syndicCash = await this.resolveRoutedTreasuryAccount(orgId, "cash");
+        syndicResult = await this.db.transaction((tx) => this.leaseSyndic!.recordSyndicPart(tx, {
+          lease: lease as any,
+          orgId,
+          allocations: syndicPart.allocations,
+          currencyId: syndicPart.currencyId,
+          date: applicationDate,
+          method: "deposit",
+          rentPaymentId: null,
+          userId: userId ?? null,
+          note: `Syndic : retenue caution reclassee (Maintenance) - bail ${ref}`,
+          fundingLines: { debitAccountId: maintenance, creditAccountId: syndicCash, debitLabel: "Contre-passation retenue caution (Maintenance)", creditLabel: "Transfert vers la caisse du fonds syndic" },
+        }));
+      } catch (err) {
+        try {
+          await this.releaseDepositReservation(Number(dep.id), orgId, total);
+        } catch (compErr: any) {
+          this.logger.error(`${logLabel}: liberation apres echec syndic impossible : ${compErr?.message ?? compErr}`);
+        }
+        throw err;
+      }
+    }
+    // Reste a rendre si la part loyer echoue : tout sauf la part syndic deja ecrite.
+    const releasable = syndicResult ? roundMoney(total - syndicAmt, decimals) : total;
     let paymentId: number | null = null;
     if (amount > 0) {
       paymentId = await this.writeDepositRentPayment({
@@ -5263,8 +5440,8 @@ export class PropertyManagementService implements OnModuleInit {
         txParticulars: input.notes || `Retenue caution reclassee sur loyers impayes — bail ${ref}`,
         ledgerParticulars: `Retenue caution reclassee sur loyers impayes — bail ${ref}`,
         note: input.notes ? `Payé par la retenue sur caution — ${input.notes}` : "Payé par la retenue sur caution",
-        // Rien n'est encore ecrit pour la part a payer : on rend tout le cumul reserve.
-        release: () => this.releaseDepositReservation(Number(dep.id), orgId, total),
+        // Rien n'est encore ecrit pour la part a payer : on rend le cumul reserve (hors syndic deja ecrit).
+        release: () => this.releaseDepositReservation(Number(dep.id), orgId, releasable),
         logLabel,
       });
     }
@@ -5329,6 +5506,7 @@ export class PropertyManagementService implements OnModuleInit {
       allocations: plan?.allocations ?? [],
       payable: payableTxId ? { transactionId: payableTxId, amount: payable, label: payableLabel } : null,
       warnings,
+      ...(syndicResult ? { syndic: syndicResult } : {}),
     };
   }
 
@@ -7502,6 +7680,12 @@ export class PropertyManagementService implements OnModuleInit {
       }
     }
 
+    // 0. Part syndic liee (fonds du batiment) : annulee EN PREMIER (un fonds qui deviendrait negatif
+    // bloque toute l annulation, rien n est encore contre-passe).
+    const syndicVoid = this.leaseSyndic
+      ? await this.leaseSyndic.voidForRentPayment(paymentId, `Annulation paiement loyer #${paymentId} - ${reason.trim()}`, orgId, userId ?? null)
+      : { voided: 0, cents: 0 };
+
     // 1. Ledger : contre-passation (jamais de DELETE).
     let [entry] = await this.db
       .select({ id: journalEntries.id, status: journalEntries.status })
@@ -7559,8 +7743,10 @@ export class PropertyManagementService implements OnModuleInit {
       .where(and(eq(realEstateRentPayments.id, paymentId), eq(realEstateRentPayments.organizationId, orgId)));
 
     // 3a. Caution : la part imputee redevient disponible (decrement atomique, jamais sous 0).
+    // Part syndic prise sur la caution : elle redevient disponible aussi (cumulee dans rent_applied_amount).
     if (depositId) {
-      await this.releaseDepositReservation(depositId, orgId, Number(payment.amount));
+      const back = syndicCents(payment.amount, "Montant") + syndicVoid.cents;
+      await this.releaseDepositReservation(depositId, orgId, Number(syndicMoney(back)));
     }
 
     // 3b. Registre d'imputations (bail flagge) : desimputation + recalcul (la compta ci-dessus est inchangee).
@@ -7589,7 +7775,299 @@ export class PropertyManagementService implements OnModuleInit {
     }
 
     await this.publishPaymentUpdate("updated", paymentId, { propertyId: lease.propertyId, unitId: lease.unitId });
-    return { id: paymentId, status: "voided", ledgerReversed: !!entry };
+    return { id: paymentId, status: "voided", ledgerReversed: !!entry, ...(syndicVoid.voided ? { syndicVoided: syndicMoney(syndicVoid.cents) } : {}) };
+  }
+
+  /**
+   * Reprise : un paiement de loyer encaisse contenait du syndic (ex. bail 11, paiement 479 = 6400 :
+   * 6000 loyer + 400 syndic). dryRun (defaut) = apercu. Execution :
+   * 1) UNE transaction : nouveau paiement loyer (meme methode, meme date, meme securityDepositId, sans
+   *    toucher rent_applied_amount) + lignes de frais syndic + mouvement credit du fonds + ancien paiement
+   *    et ses transactions legacy neutralises (voided / status false) ;
+   * 2) ledger : ecriture du nouveau loyer (meme compte debite que l origine) puis contre-passation de
+   *    l ecriture d origine ; 3) imputations reconstruites (bail flagge).
+   * Idempotent : un 2e appel retrouve le paiement de remplacement (marqueur split-syndic:<id>) et ne fait
+   * que completer les etapes ledger manquantes.
+   * Part syndic d un paiement « deposit » : l argent est dans la caisse de l org (caution encaissee) ;
+   * ecriture du mouvement = debit caisse du fonds / credit passif Fonds syndic + debit <compte debite a
+   * l origine : Maintenance si retenue reclassee, Tenant Deposits si caution imputee> / credit Caisse.
+   * Paiement en especes/banque : la caisse de l org n est debitee que du loyer ; les 400 sont portes par
+   * la caisse du fonds (debit caisse du fonds / credit Fonds syndic), a transferer physiquement.
+   */
+  async splitPaymentSyndic(
+    leaseId: number,
+    paymentId: number,
+    input: { syndicAmount: number; feeId: number; reason: string; dryRun?: boolean },
+    orgId: number,
+    userId?: number,
+    propertyScope: "all" | number[] = "all",
+  ) {
+    const reason = (input.reason ?? "").trim();
+    if (!reason) throw new BadRequestException("Un motif est obligatoire.");
+    const dryRun = input.dryRun !== false;
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+    const [orig] = await this.db
+      .select()
+      .from(realEstateRentPayments)
+      .where(and(
+        eq(realEstateRentPayments.id, paymentId),
+        eq(realEstateRentPayments.organizationId, orgId),
+        eq(realEstateRentPayments.leaseId, leaseId),
+      ))
+      .limit(1);
+    if (!orig) throw new NotFoundException("Payment not found.");
+    const marker = `[split-syndic:${paymentId}]`;
+
+    // Idempotence : remplacement deja cree -> completer le ledger si besoin, ne rien recreer.
+    const [done] = await this.db
+      .select({ id: realEstateRentPayments.id })
+      .from(realEstateRentPayments)
+      .where(and(
+        eq(realEstateRentPayments.organizationId, orgId),
+        eq(realEstateRentPayments.leaseId, leaseId),
+        eq(realEstateRentPayments.status, "paid"),
+        sql`${realEstateRentPayments.notes} LIKE ${"%" + marker + "%"}`,
+      ))
+      .limit(1);
+    if (done) {
+      if (dryRun) return { dryRun: true, alreadySplit: true, replacementPaymentId: Number(done.id) };
+      const ledgerSteps = await this.completeSplitLedger(lease, orgId, paymentId, Number(done.id), userId, reason);
+      return { dryRun: false, alreadySplit: true, replacementPaymentId: Number(done.id), ...ledgerSteps };
+    }
+    if (orig.status !== "paid") throw new BadRequestException("Seul un paiement encaisse (paid) peut etre scinde.");
+    if (!orig.transactionId) throw new BadRequestException("Paiement sans transaction d origine : scission impossible.");
+
+    const origC = syndicCents(orig.amount, "Montant du paiement");
+    const synC = syndicCents(input.syndicAmount, "Montant syndic");
+    if (!(synC > 0) || synC >= origC) {
+      throw new BadRequestException({ code: "SYNDIC_EXCEEDS_TOTAL", message: "La part syndic doit etre positive et inferieure au paiement (une part loyer doit rester)." });
+    }
+    const rentC = origC - synC;
+    const [fee] = await this.db
+      .select()
+      .from(realEstateLeaseFees)
+      .where(and(
+        eq(realEstateLeaseFees.id, input.feeId),
+        eq(realEstateLeaseFees.leaseId, leaseId),
+        eq(realEstateLeaseFees.organizationId, orgId),
+        eq(realEstateLeaseFees.kind, "syndic"),
+        eq(realEstateLeaseFees.isActive, 1),
+      ))
+      .limit(1);
+    if (!fee) throw new BadRequestException({ code: "NO_SYNDIC", message: "Frais syndic introuvable (actif) sur ce bail." });
+    const payDay = String(orig.paymentDate).slice(0, 10);
+    const syndicPart = await this.resolveSyndicPart(lease, orgId, {
+      syndicAmount: Number(syndicMoney(synC)),
+      date: payDay,
+      currencyId: orig.currencyId ?? (lease as any).currencyId ?? null,
+      feeId: input.feeId,
+    });
+
+    const [origTx] = await this.db
+      .select({ debitId: transactions.debitId, creditId: transactions.creditId })
+      .from(transactions)
+      .where(and(eq(transactions.id, Number(orig.transactionId)), eq(transactions.organizationId, orgId)))
+      .limit(1);
+    if (!origTx) throw new BadRequestException("Transaction d origine introuvable.");
+    const debitId = Number(origTx.debitId);
+    const revenueId = Number(origTx.creditId);
+    const isDeposit = orig.method === "deposit" || !!(orig as any).securityDepositId;
+    const rentAmount = Number(syndicMoney(rentC));
+    const taxAmt = this.computeInclusiveTax(rentAmount, lease as any);
+    const plan = {
+      originalPaymentId: paymentId,
+      originalAmount: syndicMoney(origC),
+      rentAmount: syndicMoney(rentC),
+      syndicAmount: syndicMoney(synC),
+      currencyId: syndicPart!.currencyId,
+      method: orig.method,
+      securityDepositId: (orig as any).securityDepositId ?? null,
+      rentDebitAccountId: debitId,
+      rentCreditAccountId: revenueId,
+      syndicFunding: isDeposit ? { debitAccountId: debitId, creditAccount: "Caisse (route domus cash)" } : null,
+      syndic: this.syndicPartView(syndicPart!),
+    };
+    if (dryRun) return { dryRun: true, ...plan };
+
+    const syndicCash = isDeposit ? await this.resolveRoutedTreasuryAccount(orgId, "cash") : null;
+    const taxType = taxAmt != null && taxAmt > 0 ? await this.getRealEstateTaxTypeOptional(orgId) : null;
+    const curId = orig.currencyId ?? null;
+    const newNotes = `${orig.notes ?? "Payment for rent"} ${marker}`.trim();
+
+    const result = await this.db.transaction(async (tx) => {
+      // Ancien paiement neutralise (soft) dans la meme transaction ; caution (rent_applied_amount) intacte.
+      const upd: any = await tx
+        .update(realEstateRentPayments)
+        .set({ status: "voided", notes: `${orig.notes ?? ""} [ANNULE: scinde loyer/syndic - ${reason}]`.trim(), updatedAt: sql`CURRENT_TIMESTAMP` })
+        .where(and(eq(realEstateRentPayments.id, paymentId), eq(realEstateRentPayments.organizationId, orgId), eq(realEstateRentPayments.status, "paid")));
+      if (Number((Array.isArray(upd) ? upd[0] : upd)?.affectedRows ?? 0) === 0) {
+        throw new ConflictException("Le paiement a change : actualisez et recommencez.");
+      }
+      await tx.update(transactions).set({ status: "false", updatedAt: sql`CURRENT_TIMESTAMP` })
+        .where(and(eq(transactions.id, Number(orig.transactionId)), eq(transactions.organizationId, orgId)));
+      if (orig.taxAmount != null && Number(orig.taxAmount) > 0) {
+        await tx.update(transactions).set({ status: "false", updatedAt: sql`CURRENT_TIMESTAMP` })
+          .where(and(
+            eq(transactions.organizationId, orgId),
+            eq(transactions.type, "Real Estate Tax"),
+            eq(transactions.relatedId, String(lease.id)),
+            eq(transactions.amount, Number(orig.taxAmount)),
+            eq(transactions.date, new Date(orig.paymentDate)),
+          ));
+      }
+      const [txRes] = await tx.insert(transactions).values({
+        organizationId: orgId,
+        date: new Date(payDay),
+        debitId,
+        creditId: revenueId,
+        particulars: newNotes,
+        amount: rentAmount,
+        currencyId: curId,
+        type: isDeposit ? "OD - Security Deposit Applied to Rent" : "Rent Payment",
+        relatedId: String(lease.id),
+        status: "true",
+        createdAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      });
+      const [payRes] = await tx.insert(realEstateRentPayments).values({
+        organizationId: orgId,
+        leaseId: lease.id,
+        currencyId: curId,
+        transactionId: Number(txRes.insertId),
+        securityDepositId: (orig as any).securityDepositId ?? null,
+        paymentDate: this.requiredDate(payDay),
+        amount: this.money(rentAmount),
+        method: orig.method ?? "cash",
+        reference: orig.reference ?? null,
+        receivedBy: (orig as any).receivedBy ?? null,
+        status: "paid",
+        notes: newNotes,
+        taxAmount: taxAmt != null ? this.money(taxAmt) : null,
+        taxName: taxAmt != null ? ((lease as any).taxName ?? null) : null,
+        proofUrl: (orig as any).proofUrl ?? null,
+        createdAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      } as any);
+      const newId = Number(payRes.insertId);
+      if (taxType && taxAmt != null && taxAmt > 0) {
+        await tx.insert(transactions).values({
+          organizationId: orgId,
+          date: new Date(payDay),
+          debitId: taxType.debitAccountId,
+          creditId: taxType.creditAccountId,
+          particulars: `${(lease as any).taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})`,
+          amount: taxAmt,
+          currencyId: curId,
+          type: "Real Estate Tax",
+          relatedId: String(lease.id),
+          status: "true",
+          createdAt: sql`CURRENT_TIMESTAMP`,
+          updatedAt: sql`CURRENT_TIMESTAMP`,
+        });
+      }
+      const syndic = await this.leaseSyndic!.recordSyndicPart(tx, {
+        lease: lease as any,
+        orgId,
+        allocations: syndicPart!.allocations,
+        currencyId: syndicPart!.currencyId,
+        date: payDay,
+        method: orig.method ?? "cash",
+        rentPaymentId: newId,
+        userId: userId ?? null,
+        note: `Syndic extrait du paiement #${paymentId} - bail ${lease.reference || lease.id}`,
+        fundingLines: isDeposit
+          ? { debitAccountId: debitId, creditAccountId: syndicCash!, debitLabel: "Part syndic du paiement par caution", creditLabel: "Transfert vers la caisse du fonds syndic" }
+          : null,
+      });
+      return { newId, syndic };
+    });
+
+    const ledgerSteps = await this.completeSplitLedger(lease, orgId, paymentId, result.newId, userId, reason);
+
+    // Imputations (bail flagge) : nouveau paiement impute puis reconstruction complete.
+    let allocationWarning: string | null = null;
+    if (isLeaseFlagged(lease)) {
+      allocationWarning = await this.allocateAfterPayment(lease.id, orgId, result.newId, "auto", undefined, userId);
+      try {
+        await this.leaseAllocations.rebuildForLease(lease.id, orgId, userId ?? null);
+      } catch (e: any) {
+        allocationWarning = `Reconstruction des imputations echouee : ${e?.message ?? e}`;
+      }
+    } else if ((lease as any).rentProrationEnabled) {
+      await this.syncProratedNextInvoiceDate(lease, orgId);
+    }
+    await this.publishPaymentUpdate("updated", result.newId, { propertyId: lease.propertyId, unitId: lease.unitId });
+    return {
+      dryRun: false,
+      ...plan,
+      replacementPaymentId: result.newId,
+      syndicResult: result.syndic,
+      ...ledgerSteps,
+      ...(allocationWarning ? { allocationWarning } : {}),
+    };
+  }
+
+  /** Etapes ledger d une scission (idempotentes) : ecriture du nouveau loyer puis contre-passation de l origine. */
+  private async completeSplitLedger(lease: any, orgId: number, origId: number, newId: number, userId: number | undefined, reason: string) {
+    const [p] = await this.db.select().from(realEstateRentPayments)
+      .where(and(eq(realEstateRentPayments.id, newId), eq(realEstateRentPayments.organizationId, orgId))).limit(1);
+    const [t] = p?.transactionId
+      ? await this.db.select({ debitId: transactions.debitId, creditId: transactions.creditId }).from(transactions)
+          .where(and(eq(transactions.id, Number(p.transactionId)), eq(transactions.organizationId, orgId))).limit(1)
+      : [];
+    if (!p || !t) throw new BadRequestException("Paiement de remplacement incomplet.");
+    const amount = Number(p.amount);
+    const lines: Array<{ accountId: number; side: "DEBIT" | "CREDIT"; amount: number; description?: string }> = [
+      { accountId: Number(t.debitId), side: "DEBIT", amount, description: p.notes ?? "Payment for rent" },
+      { accountId: Number(t.creditId), side: "CREDIT", amount, description: p.notes ?? "Payment for rent" },
+    ];
+    const taxAmt = p.taxAmount != null ? Number(p.taxAmount) : 0;
+    if (taxAmt > 0) {
+      const taxType = await this.getRealEstateTaxTypeOptional(orgId);
+      if (taxType) {
+        lines.push(
+          { accountId: taxType.debitAccountId, side: "DEBIT", amount: taxAmt, description: `${lease.taxName || "Taxe"} sur loyer (bail ${lease.reference || lease.id})` },
+          { accountId: taxType.creditAccountId, side: "CREDIT", amount: taxAmt, description: `${lease.taxName || "Taxe"} sur loyer` },
+        );
+      }
+    }
+    const posted = await this.ledger.post(
+      {
+        date: new Date(String(p.paymentDate).slice(0, 10)),
+        reference: `RENT-${newId}`,
+        particulars: `Loyer (scission syndic du paiement #${origId}) - bail ${lease.reference || lease.id}`,
+        sourceModule: "rent",
+        relatedId: String(lease.id),
+        currencyId: p.currencyId ?? undefined,
+        idempotencyKey: `rent-payment:${newId}`,
+        lines,
+      },
+      orgId,
+    );
+    let [entry] = await this.db
+      .select({ id: journalEntries.id, status: journalEntries.status, reversedById: journalEntries.reversedById })
+      .from(journalEntries)
+      .where(and(eq(journalEntries.organizationId, orgId), eq(journalEntries.idempotencyKey, `rent-payment:${origId}`)))
+      .limit(1);
+    if (!entry) {
+      [entry] = await this.db
+        .select({ id: journalEntries.id, status: journalEntries.status, reversedById: journalEntries.reversedById })
+        .from(journalEntries)
+        .where(and(
+          eq(journalEntries.organizationId, orgId),
+          eq(journalEntries.reference, `RENT-${origId}`),
+          eq(journalEntries.sourceModule, "rent"),
+          isNull(journalEntries.reversalOfId),
+        ))
+        .limit(1);
+    }
+    let reversedOriginal = false;
+    if (entry && entry.status !== "reversed" && !entry.reversedById) {
+      await this.ledger.reverse(Number(entry.id), `Scission loyer/syndic du paiement #${origId} - ${reason}`.slice(0, 200), orgId, userId);
+      reversedOriginal = true;
+    }
+    return { rentEntryId: posted?.id ? Number(posted.id) : null, originalEntryId: entry ? Number(entry.id) : null, reversedOriginal };
   }
 
   async findPayment(id: number) {
@@ -7915,7 +8393,8 @@ export class PropertyManagementService implements OnModuleInit {
           sourceId: newId,
           propertyId: tk?.propertyId != null ? Number(tk.propertyId) : null,
           paymentMethod: pay.paymentMethod,
-          note: cost.description,
+          // Nature conservee sur le mouvement (aucune charge Maintenance au resultat de l org).
+          note: `[maintenance/${cost.type}] ${cost.description}${cost.vendorName ? ` - ${cost.vendorName}` : ""}`,
           userId: userId ?? null,
         });
       }
@@ -7927,17 +8406,16 @@ export class PropertyManagementService implements OnModuleInit {
     try {
 
     // Tresorerie resolue par nom dans l org (helper unique, meme compte que les loyers).
-    // Fonds syndic : credit du passif Fonds syndic (solde par le mouvement du fonds), aucune sortie de caisse.
-    const creditId = fromSyndicFund
-      ? await this.funds!.counterpartAccountId(this.db, Number(cost.fundId), orgId)
-      : await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
+    // Fonds syndic : seul le mouvement du fonds est comptabilise (debit passif Fonds syndic / credit caisse
+    // du fonds) ; l argent des locataires n est pas une charge de l org : aucune ecriture Maintenance.
+    if (!fromSyndicFund) {
+    const creditId = await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(pay.paymentMethod));
     // Sous-compte "Maintenance" de CETTE org (isolation P2).
     // Cree sous la racine Expense de l org s il manque (jamais l id d une autre org).
     const debitId = await this.getOrCreateExpenseSubAccount("Maintenance", orgId);
     const particulars = `${({ labour: "Labour", materiel: "Matériel", transport: "Transport" } as Record<string, string>)[cost.type] ?? "Service"}:${cost.description}${cost.vendorName ? ` — ${cost.vendorName}` : ""}`;
 
-    // Journal legacy de caisse : saute pour un versement du fonds syndic (pas de sortie de caisse).
-    if (!fromSyndicFund) await this.db.insert(transactions).values({
+    await this.db.insert(transactions).values({
       organizationId: orgId,
       date: pay.paidDate ? new Date(pay.paidDate) : sql`CURRENT_TIMESTAMP` as any,
       debitId,
@@ -7965,11 +8443,12 @@ export class PropertyManagementService implements OnModuleInit {
         lines: [
           // La charge porte le projet du chantier (ventilation analytique).
           { accountId: debitId, side: "DEBIT", amount: Number(amountText), description: "Maintenance expense", projectId: cost.projectId ?? undefined },
-          { accountId: creditId, side: "CREDIT", amount: Number(amountText), description: fromSyndicFund ? "Fonds syndic" : this.treasuryLabel(pay.paymentMethod) },
+          { accountId: creditId, side: "CREDIT", amount: Number(amountText), description: this.treasuryLabel(pay.paymentMethod) },
         ],
       },
       orgId,
     );
+    }
 
     } catch (err) {
       // Echec comptable : le versement ne doit pas rester actif (annulation douce coherente).
@@ -8397,7 +8876,8 @@ export class PropertyManagementService implements OnModuleInit {
         sourceId: Number((ins as any).insertId),
         propertyId: input.propertyId,
         paymentMethod: input.paymentMethod ?? "cash",
-        note: input.description,
+        // Nature de la depense conservee sur le mouvement (aucune charge au resultat de l org).
+        note: `[${input.category}] ${input.description}${input.vendorName ? ` - ${input.vendorName}` : ""}`,
         userId: userId ?? null,
       });
     }
@@ -8407,18 +8887,21 @@ export class PropertyManagementService implements OnModuleInit {
     const expenseId = Number((result as any).insertId);
 
     // Ecriture comptable : debit charge (compte canonique de la categorie) / credit tresorerie.
-    // Charge payee par un fonds : le credit va au passif Fonds syndic ; le mouvement du fonds (debit
-    // Fonds syndic / credit Compte syndic) solde ce passif. Aucune sortie de caisse, aucun doublon.
-    const creditId = input.fundId
-      ? await this.funds!.counterpartAccountId(this.db, input.fundId, orgId)
-      : await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
-    const accountName = PropertyManagementService.PROPERTY_EXPENSE_CATEGORY_ACCOUNT[input.category] ?? "Frais de bureau et divers";
-    const debitId = await this.getOrCreateExpenseSubAccount(accountName, orgId);
+    // Charge payee par un fonds syndic : l argent des locataires tenu pour le batiment n est PAS une
+    // charge de l org. Seul le mouvement du fonds est comptabilise (debit passif Fonds syndic / credit
+    // caisse du fonds) ; aucune ecriture de charge, aucune sortie de la caisse de l org.
+    let creditId = 0;
+    let debitId = 0;
+    if (!input.fundId) {
+      creditId = await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(input.paymentMethod));
+      const accountName = PropertyManagementService.PROPERTY_EXPENSE_CATEGORY_ACCOUNT[input.category] ?? "Frais de bureau et divers";
+      debitId = await this.getOrCreateExpenseSubAccount(accountName, orgId);
+    }
 
     let journalEntryId: number | null = null;
     // Ecriture differee par le circuit d'approbation exp_approval : le SMS proprietaire attend l'approbation.
     let approvalPending = false;
-    try {
+    if (!input.fundId) try {
       const posted = await this.ledger.post(
         {
           date: input.expenseDate,
@@ -8430,7 +8913,7 @@ export class PropertyManagementService implements OnModuleInit {
           idempotencyKey: `property-expense:${expenseId}`,
           lines: [
             { accountId: debitId, side: "DEBIT", amount: Number(input.amount), description: "Property expense", projectId: projectId ?? undefined },
-            { accountId: creditId, side: "CREDIT", amount: Number(input.amount), description: input.fundId ? "Fonds syndic" : this.treasuryLabel(input.paymentMethod) },
+            { accountId: creditId, side: "CREDIT", amount: Number(input.amount), description: this.treasuryLabel(input.paymentMethod) },
           ],
         },
         orgId,
@@ -9997,6 +10480,12 @@ export class PropertyManagementService implements OnModuleInit {
     }
   }
 
+  /** Bail de l org ET dans le perimetre de biens de l utilisateur (404 / 403 sinon). */
+  async assertLeaseInScope(leaseId: number, orgId: number, propertyScope: "all" | number[] = "all") {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    this.ensurePropertyInScope(lease.propertyId, propertyScope);
+  }
+
   async leaseDues(leaseId: number, orgId: number, propertyScope: "all" | number[] = "all") {
     const lease = await this.getLeaseOrThrow(leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
@@ -10006,12 +10495,98 @@ export class PropertyManagementService implements OnModuleInit {
   async leaseAllocationPreview(
     leaseId: number,
     orgId: number,
-    body: { amount: number; paymentDate: string; currencyId?: number; allocations?: ExplicitAllocation[] },
+    body: { amount: number; paymentDate: string; currencyId?: number; allocations?: ExplicitAllocation[]; syndicAmount?: number },
     propertyScope: "all" | number[] = "all",
   ) {
     const lease = await this.getLeaseOrThrow(leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
-    return this.leaseAllocations.previewAllocation(leaseId, orgId, body);
+    const syndic = await this.previewSyndicSplit(lease, orgId, body);
+    if (!syndic) return this.leaseAllocations.previewAllocation(leaseId, orgId, body);
+    // Imputation loyer apercue sur la SEULE part loyer.
+    const rent = await this.leaseAllocations.previewAllocation(leaseId, orgId, { ...body, amount: Number(syndic.rentAmount) });
+    return { ...rent, syndic };
+  }
+
+  /**
+   * Repartition loyer / syndic d un encaissement (lecture seule). Bail sans syndic : null.
+   * syndicAmount fourni : controle + imputation ; sinon proposition (mois le plus ancien d abord,
+   * dans un mois loyer puis syndic). Montants en chaines a 2 decimales + devise.
+   */
+  private async previewSyndicSplit(lease: any, orgId: number, body: { amount: number; paymentDate: string; currencyId?: number; syndicAmount?: number }) {
+    if (!this.leaseSyndic) return null;
+    const ctx = await this.leaseSyndic.syndicContext(lease, orgId, body.paymentDate);
+    if (!ctx) {
+      if (Number(body.syndicAmount) > 0) throw new BadRequestException({ code: "NO_SYNDIC", message: "Ce bail n a pas de syndic actif." });
+      return null;
+    }
+    const totalC = syndicCents(body.amount, "Montant");
+    const syndicDueC = ctx.dues.reduce((s, d) => s + d.remainingCents, 0);
+    const rentDues = await this.rentDuesForSyndicSplit(lease, orgId);
+    const proposal = planSyndicSplit({ totalCents: totalC, rentDues, syndicDues: ctx.dues });
+    let synC = proposal.syndicCents;
+    let allocations: SyndicAllocation[] = proposal.allocations;
+    if (body.syndicAmount != null) {
+      synC = syndicCents(body.syndicAmount, "Montant syndic");
+      if (synC > totalC) throw new BadRequestException({ code: "SYNDIC_EXCEEDS_TOTAL", message: "La part syndic depasse le montant encaisse." });
+      allocations = this.leaseSyndic.planAllocation(ctx.dues, synC);
+    }
+    const cur = ctx.currencyId ? await this.db
+      .select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol })
+      .from(currencies).where(eq(currencies.id, ctx.currencyId)).limit(1) : [];
+    return {
+      currency: cur[0] ? { id: Number(cur[0].id), code: cur[0].code, symbol: cur[0].symbol } : null,
+      syndicDue: syndicMoney(syndicDueC),
+      proposedSyndicAmount: syndicMoney(proposal.syndicCents),
+      syndicAmount: syndicMoney(synC),
+      rentAmount: syndicMoney(totalC - synC),
+      allocations: allocations.map((a) => ({ feeId: a.feeId, month: a.month, dueDate: a.dueDate, amount: syndicMoney(a.cents) })),
+    };
+  }
+
+  /** Vue d une part syndic resolue (montants a 2 decimales, devise par id). */
+  private syndicPartView(p: { cents: number; allocations: SyndicAllocation[]; currencyId: number }) {
+    return {
+      amount: syndicMoney(p.cents),
+      currencyId: p.currencyId,
+      allocations: p.allocations.map((a) => ({ feeId: a.feeId, month: a.month, dueDate: a.dueDate, amount: syndicMoney(a.cents) })),
+    };
+  }
+
+  /** Echeances de loyer restantes (centimes) : registre si bail flagge, sinon lignes du preavis. */
+  private async rentDuesForSyndicSplit(lease: any, orgId: number): Promise<Array<{ periodStart: string | null; remainingCents: number }>> {
+    const toC = (v: unknown) => syndicCents(roundMoney(Number(v) || 0, 2));
+    if (isLeaseFlagged(lease)) {
+      const st = await this.leaseAllocations.getLeaseDueState(Number(lease.id), orgId);
+      return st.dues.map((d: any) => ({ periodStart: d.periodStart ?? null, remainingCents: toC(d.remaining) }));
+    }
+    const { lines } = await this.noticeDueLines(lease, Number(lease.id), orgId);
+    return lines.map((l) => ({ periodStart: l.periodStart ?? null, remainingCents: toC(l.remaining) }));
+  }
+
+  /**
+   * Part syndic d une operation (paiement, caution). syndicAmount absent ou 0 : null (comportement inchange).
+   * Refus 400 : bail sans syndic, devise differente, part > montant encaisse, part > syndic restant du.
+   */
+  private async resolveSyndicPart(
+    lease: any,
+    orgId: number,
+    p: { totalAmount?: number | null; syndicAmount?: number | null; date: string; currencyId?: number | null; feeId?: number | null },
+  ) {
+    const synC = syndicCents(p.syndicAmount ?? 0, "Montant syndic");
+    if (synC <= 0) return null;
+    if (!this.leaseSyndic) throw new BadRequestException("Syndic indisponible.");
+    const ctx = await this.leaseSyndic.syndicContext(lease, orgId, p.date);
+    if (!ctx) throw new BadRequestException({ code: "NO_SYNDIC", message: "Ce bail n a pas de syndic actif." });
+    if (p.currencyId != null && ctx.currencyId != null && Number(p.currencyId) !== Number(ctx.currencyId)) {
+      throw new BadRequestException({ code: "CURRENCY_MISMATCH", message: "La devise du paiement differe de celle du syndic." });
+    }
+    if (p.totalAmount != null && synC > syndicCents(p.totalAmount, "Montant")) {
+      throw new BadRequestException({ code: "SYNDIC_EXCEEDS_TOTAL", message: "La part syndic depasse le montant encaisse." });
+    }
+    const allocations = this.leaseSyndic.planAllocation(ctx.dues, synC, p.feeId ?? null);
+    const currencyId = Number(ctx.currencyId ?? p.currencyId ?? 0);
+    if (!currencyId) throw new BadRequestException("La devise du syndic est obligatoire.");
+    return { cents: synC, allocations, currencyId };
   }
 
   async updatePaymentAllocations(
