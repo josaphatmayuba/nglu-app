@@ -8,7 +8,7 @@ import { getLang, t, tf } from "../i18n.js";
 import { filterLeases, filterPayments, parseDomusDate, useDateRange } from "../dateRange.jsx";
 import { daysPastDue, dueDateForMonth, friseKinds, leaseCardStatus } from "../overdue.js";
 import { AllocationBlock, PaymentAllocations, allocationPayload } from "../components/Allocation.jsx";
-import { allocationsOfPayment, cumulativeRemaining, dueRemaining, duesCardFields, graceUntilOf, isDuesLease, legacyLateDue, monthAmounts } from "../duesUtils.js";
+import { allocationsOfPayment, cumulativeRemaining, dueRemaining, duesCardFields, graceUntilOf, isDuesLease, legacyLateDue, legacyMonthAmounts, monthAmounts } from "../duesUtils.js";
 import { groupAmountsByCurrency, money, moneyExact, normalizeCurrencyModule, paymentMethodRows, useApi } from "../data.js";
 import { useRealtimeReload } from "../realtime.js";
 import { ImmoToolbar, MoneyStack } from "./ui.jsx";
@@ -645,6 +645,10 @@ function TenantPayCard({ card, index, onPay, onConfirm, onReceipt, onGenerateMis
                         aria-label={`${fmtMonthYear(d)} : ${t(kindLabel[k])}`}
                         onClick={() => setSelMonth(selMonth === i ? null : i)}>
                         <span>{MONTHS_FR[d.getMonth()]}</span><small>{t(kindLabel[k])}</small>
+                        {!dueFrise && (() => {
+                          const la = legacyMonthAmounts({ index: i, rent, periodAmounts, totalPaid, cumDue });
+                          return <span className="amt"><span>{moneyExact(la.amount, symbol)}</span></span>;
+                        })()}
                         {dueFrise && (() => {
                           const ma = monthAmounts(dueFrise, i, rent);
                           return (
@@ -688,14 +692,24 @@ function TenantPayCard({ card, index, onPay, onConfirm, onReceipt, onGenerateMis
                 const pend = k === "future" ? null : pendingForMonth(d);
                 const r = Number(rent) || 0;
                 const payAmount = Math.max(0, Math.round((cumDue(i) - Number(totalPaid || 0)) * 100) / 100);
+                const la = legacyMonthAmounts({ index: i, rent, periodAmounts, totalPaid, cumDue });
+                const dueDay = lease?.startDate ? dueDateForMonth(lease.startDate, i, prorata) : null;
+                const graceDay = dueDay ? graceUntilOf(dueDay, lease.graceDays) : null;
+                const fmtDay = (x) => x.toLocaleDateString(getLang() === "en" ? "en-GB" : "fr-FR", { day: "numeric", month: "short", year: "numeric" });
+                const nDays = pend?.periodStart && pend?.periodEnd ? Math.round((new Date(String(pend.periodEnd).slice(0, 10)) - new Date(String(pend.periodStart).slice(0, 10))) / 86400000) + 1 : null;
+                const prorataTxt = `${formatPeriod(pend?.periodStart, pend?.periodEnd)}${nDays ? ` · ${nDays} ${t("jours")}` : ""}`;
                 const kindTxt = { partial: t("payé en partie"), late: t("en retard"), due: t("dû"), cur: t("mois courant"), future: t("à venir") }[k];
                 return (
                   <div className="immo-pay-panel">
                     <strong>{fmtMonthYear(d)} · {kindTxt}</strong>
+                    <div className="immo-pay-row"><span>{la.prorata ? tf("Loyer (prorata {p})", { p: prorataTxt }) : t("Loyer")}</span><strong>{moneyExact(la.amount, cur)}</strong></div>
+                    <div className="immo-pay-row"><span>{t("Payé")}</span><strong>{moneyExact(la.paid, cur)}</strong></div>
+                    <div className="immo-pay-row"><span>{t("Reste dû")}</span><strong style={{ color: k === "late" ? "#dc2626" : undefined }}>{moneyExact(la.rest, cur)}</strong></div>
+                    {dueDay && <div className="immo-pay-row"><span>{t("Échéance")}</span><strong>{fmtDay(dueDay)}{graceDay && graceDay > dueDay ? ` · ${tf("grâce jusqu'au {d}", { d: fmtDay(graceDay) })}` : ""}</strong></div>}
                     {pend ? (
                       <>
                         <p className="muted">{t("Échéance générée automatiquement, pas encore confirmée.")}</p>
-                        <button type="button" className="immo-btn primary" onClick={() => onConfirm?.(pend)}>
+                        <button type="button" className="immo-btn primary" onClick={() => onConfirm?.(la.rest > 0.005 ? { ...pend, amount: la.rest } : pend)}>
                           <Check size={14} /> {t("Confirmer le paiement")}
                         </button>
                       </>
