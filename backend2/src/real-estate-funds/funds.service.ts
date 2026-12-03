@@ -621,7 +621,15 @@ export class FundsService {
 
     if (input.propertyId != null) {
       await this.assertPropertiesInOrg(tx, [input.propertyId], orgId);
-      if (fund.scope === "shared") {
+      // Compte maintenance du proprietaire : couvre tous ses biens (pas de liste de biens rattaches).
+      if (fund.type === "maintenance") {
+        const [pr] = await tx
+          .select({ ownerId: realEstateProperties.ownerId })
+          .from(realEstateProperties)
+          .where(and(eq(realEstateProperties.id, input.propertyId), eq(realEstateProperties.organizationId, orgId)))
+          .limit(1);
+        if (!pr || Number(pr.ownerId) !== Number(fund.ownerId)) throw new BadRequestException("Ce bien n'appartient pas au proprietaire de ce compte maintenance.");
+      } else if (fund.scope === "shared") {
         const link = await tx
           .select({ id: realEstateFundProperties.id })
           .from(realEstateFundProperties)

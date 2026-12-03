@@ -1645,6 +1645,19 @@ export class CreateMaintenanceCostPaymentDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  // Compte source : fonds debite (compte maintenance du proprietaire, fonds syndic, autre fonds).
+  // Absent = compte maintenance du proprietaire s il existe (cout owner_kept), sinon tresorerie (paymentMethod).
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  sourceFundId?: number;
+
+  // "maintenance" = compte maintenance du proprietaire du bien (cree si absent) ; "treasury" = caisse/banque (paymentMethod).
+  @IsOptional()
+  @IsIn(["maintenance", "treasury"])
+  sourceAccount?: "maintenance" | "treasury";
 }
 
 export class UpdateMaintenanceCostDto {

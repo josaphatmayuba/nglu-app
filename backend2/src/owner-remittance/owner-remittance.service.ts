@@ -7,11 +7,11 @@ import {
   realEstateLeases,
   realEstateMaintenanceCostPayments,
   realEstateMaintenanceCosts,
-  realEstateMaintenanceRequests,
   realEstateOwnerOpeningBalances,
   realEstateOwnerRemittanceProperties,
   realEstateOwnerRemittances,
   realEstateOwners,
+  realEstatePropertyFunds,
   realEstateProperties,
   realEstateRentPayments,
   subAccounts,
@@ -112,7 +112,7 @@ export class OwnerRemittanceService {
    *   soldes d ouverture + loyers encaisses (biens du proprietaire, depuis le debut du mandat)
    *   - remises deja faites (status 'true').
    * Les maintenances payees (paid_by = owner_kept) ne sont PAS deduites du loyer (decision du proprietaire) :
-   * maintenanceKept reste fourni a titre d information (compte maintenance = apports - maintenances payees).
+   * maintenanceKept = maintenances payees depuis le compte maintenance du proprietaire (information).
    */
   async computeBalances(db: Db, owner: typeof realEstateOwners.$inferSelect, orgId: number): Promise<CurrencyBalance[]> {
     const start = OwnerRemittanceService.startDateOf(owner);
@@ -168,23 +168,17 @@ export class OwnerRemittanceService {
         and(
           eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId),
           eq(realEstateMaintenanceCosts.organizationId, orgId),
-          eq(realEstateMaintenanceCosts.paidBy, "owner_kept"),
           eq(realEstateMaintenanceCosts.isActive, 1),
         ),
       )
+      // Seuls les versements debites du compte maintenance de CE proprietaire comptent.
       .innerJoin(
-        realEstateMaintenanceRequests,
+        realEstatePropertyFunds,
         and(
-          eq(realEstateMaintenanceRequests.id, realEstateMaintenanceCosts.ticketId),
-          eq(realEstateMaintenanceRequests.organizationId, orgId),
-        ),
-      )
-      .innerJoin(
-        realEstateProperties,
-        and(
-          eq(realEstateProperties.id, realEstateMaintenanceRequests.propertyId),
-          eq(realEstateProperties.organizationId, orgId),
-          eq(realEstateProperties.ownerId, owner.id),
+          eq(realEstatePropertyFunds.id, realEstateMaintenanceCostPayments.sourceFundId),
+          eq(realEstatePropertyFunds.organizationId, orgId),
+          eq(realEstatePropertyFunds.type, "maintenance"),
+          eq(realEstatePropertyFunds.ownerId, owner.id),
         ),
       )
       .where(

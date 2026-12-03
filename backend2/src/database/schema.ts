@@ -1869,6 +1869,8 @@ export const realEstateMaintenanceCostPayments = mysqlTable("real_estate_mainten
   paymentMethod: varchar("payment_method", { length: 50 }).default("cash").notNull(),
   receiptUrl: varchar("receipt_url", { length: 500 }),
   notes: text("notes"),
+  // Fonds debite par ce versement (compte maintenance, fonds syndic...) ; NULL = tresorerie classique (migration 0351).
+  sourceFundId: bigint("source_fund_id", { mode: "number" }),
   ledgerRelatedId: varchar("ledger_related_id", { length: 64 }),
   idempotencyKey: varchar("idempotency_key", { length: 100 }),
   journalEntryId: bigint("journal_entry_id", { mode: "number" }),
