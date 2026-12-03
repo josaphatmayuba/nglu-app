@@ -709,6 +709,26 @@ export class ReturnDepositDto {
   @IsString()
   deductionReason?: string | null;
 
+  @ApiPropertyOptional({ example: 6400, description: "Part de la retenue imputee sur les echeances impayees (debit Tenant Deposits / credit revenu loyer). Absent = min(retenue - a payer, impayes)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  rentAmount?: number;
+
+  @ApiPropertyOptional({ example: 25, description: "Part de la retenue gardee pour une facture a payer (passif « Factures a payer »)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  payableAmount?: number;
+
+  @ApiPropertyOptional({ example: "Facture electricite a payer" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  payableLabel?: string | null;
+
   @ApiPropertyOptional({ example: "bank", default: "bank", description: "Moyen de restitution (crédit Caisse/Banque)." })
   @IsOptional()
   @IsString()

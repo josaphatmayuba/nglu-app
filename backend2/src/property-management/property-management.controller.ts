@@ -1205,8 +1205,22 @@ export class PropertyManagementController {
     @Req() req: Request,
     @CurrentOrg() orgId: number,
     @CurrentDomusProperty() scope: DomusPropertyScope,
+    @CurrentUserId() userId: number,
   ) {
-    return this.propertyManagementService.returnDeposit(id, body, orgId, proof, this.publicApiBase(req), scope);
+    return this.propertyManagementService.returnDeposit(id, body, orgId, proof, this.publicApiBase(req), scope, userId);
+  }
+
+  @ApiOperation({ summary: "Apercu (lecture seule) de la repartition de la retenue a la restitution de caution" })
+  @Permissions("update-propertyManagement")
+  @Post("leases/:id/deposit/return/preview")
+  @HttpCode(200)
+  previewReturnDeposit(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: ReturnDepositDto,
+    @CurrentOrg() orgId: number,
+    @CurrentDomusProperty() scope: DomusPropertyScope,
+  ) {
+    return this.propertyManagementService.previewReturnDeposit(id, body, orgId, scope);
   }
 
   @ApiOperation({ summary: "Apercu (lecture seule) de l'imputation de la caution sur les loyers impayes" })

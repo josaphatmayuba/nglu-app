@@ -626,6 +626,8 @@ export const api = {
     form.append("proof", proofFile);
     return multipartFetch(`/leases/${leaseId}/deposit/return`, form);
   },
+  // Aperçu (lecture seule) de la répartition de la retenue : impayés imputés / à payer / dégâts / rendu.
+  depositReturnPreview: (leaseId, b) => post(`/leases/${leaseId}/deposit/return/preview`, b),
   // Caution imputée sur les loyers impayés (bail terminé). Corps : { amount, applicationDate,
   // allocationMode:'auto'|'manual', allocations:[{dueId, amount}], notifyTenant, notes }.
   depositApplyPreview: (leaseId, b) => post(`/leases/${leaseId}/deposit/apply-to-rent/preview`, b),
