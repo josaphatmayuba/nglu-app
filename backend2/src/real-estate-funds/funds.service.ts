@@ -180,16 +180,19 @@ export class FundsService {
   /** Cree (sans doublon) le sous-compte Asset du fonds et sa contrepartie passif ; ids stockes sur le fonds. */
   async ensureFundAccounts(
     tx: FundDb,
-    fund: { id: number; organizationId: number; name: string; treasurySubAccountId: number | null; counterpartSubAccountId: number | null },
+    fund: { id: number; organizationId: number; name: string; treasurySubAccountId: number | null; counterpartSubAccountId: number | null; type?: string | null; ownerName?: string | null },
   ): Promise<{ treasuryId: number; counterpartId: number }> {
     let treasuryId = fund.treasurySubAccountId;
     let counterpartId = fund.counterpartSubAccountId;
     if (treasuryId && counterpartId) return { treasuryId, counterpartId };
     if (!treasuryId) {
-      treasuryId = await this.findOrCreateSubAccount(tx, fund.organizationId, `Compte syndic - ${fund.name}`, "Asset");
+      // Compte maintenance : sous-caisse (nom Caisse...) + passif Apport maintenance (pas un revenu).
+      treasuryId = await this.findOrCreateSubAccount(
+        tx, fund.organizationId, fund.type === "maintenance" ? `Caisse maintenance - ${fund.ownerName ?? fund.name}` : `Compte syndic - ${fund.name}`, "Asset");
     }
     if (!counterpartId) {
-      counterpartId = await this.findOrCreateSubAccount(tx, fund.organizationId, `Fonds syndic - ${fund.name}`, "Liability");
+      counterpartId = await this.findOrCreateSubAccount(
+        tx, fund.organizationId, fund.type === "maintenance" ? `Apport maintenance - ${fund.ownerName ?? fund.name}` : `Fonds syndic - ${fund.name}`, "Liability");
     }
     await tx
       .update(realEstatePropertyFunds)
@@ -240,7 +243,7 @@ export class FundsService {
     const funds = await this.db
       .select()
       .from(realEstatePropertyFunds)
-      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.isActive, 1)));
+      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.isActive, 1), sql`${realEstatePropertyFunds.type} <> 'maintenance'`));
     const links = await this.db
       .select({ fundId: realEstateFundProperties.fundId })
       .from(realEstateFundProperties)
@@ -261,13 +264,82 @@ export class FundsService {
     throw new BadRequestException("Plusieurs fonds syndic couvrent ce bien : precisez fundId.");
   }
 
+  // ------------------------------------------------------------------ compte maintenance (par proprietaire)
+
+  /** Fonds maintenance actif d un proprietaire (undefined si jamais utilise). */
+  async findOwnerMaintenanceFund(db: FundDb, ownerId: number, orgId: number) {
+    const [f] = await db
+      .select()
+      .from(realEstatePropertyFunds)
+      .where(and(
+        eq(realEstatePropertyFunds.organizationId, orgId),
+        eq(realEstatePropertyFunds.type, "maintenance"),
+        eq(realEstatePropertyFunds.ownerId, ownerId),
+      ))
+      .orderBy(asc(realEstatePropertyFunds.id))
+      .limit(1);
+    return f;
+  }
+
+  /** Cree (sans doublon) le compte maintenance du proprietaire : fonds partage sans bien, solde negatif autorise. */
+  async ensureOwnerMaintenanceFund(tx: FundDb, ownerId: number, ownerName: string, orgId: number) {
+    const existing = await this.findOwnerMaintenanceFund(tx, ownerId, orgId);
+    if (existing) {
+      if (existing.isActive !== 1) throw new BadRequestException("Le compte maintenance de ce proprietaire est desactive.");
+      return existing;
+    }
+    const base = `Compte maintenance - ${ownerName}`.slice(0, 200);
+    const dup = await tx
+      .select({ id: realEstatePropertyFunds.id })
+      .from(realEstatePropertyFunds)
+      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), eq(realEstatePropertyFunds.name, base)))
+      .limit(1);
+    const name = dup.length ? `${base} (#${ownerId})` : base;
+    const [res] = await tx.insert(realEstatePropertyFunds).values({
+      organizationId: orgId,
+      propertyId: null,
+      name,
+      type: "maintenance",
+      scope: "shared",
+      ownerId,
+      allowNegative: 1,
+      requireApproval: 0,
+      isActive: 1,
+    } as any);
+    const id = Number((res as any).insertId);
+    await this.ensureFundAccounts(tx, {
+      id, organizationId: orgId, name, treasurySubAccountId: null, counterpartSubAccountId: null, type: "maintenance", ownerName,
+    });
+    const [created] = await tx.select().from(realEstatePropertyFunds).where(eq(realEstatePropertyFunds.id, id)).limit(1);
+    return created;
+  }
+
+  /** Apports / maintenances payees / solde (centimes exacts) par devise d un fonds. */
+  async currencyTotals(db: FundDb, fundId: number, orgId: number) {
+    const rows = await db
+      .select({
+        currencyId: realEstateFundMovements.currencyId,
+        credit: sql<string>`COALESCE(SUM(CASE WHEN ${realEstateFundMovements.direction} = 'credit' THEN ${realEstateFundMovements.amount} ELSE 0 END), 0)`,
+        debit: sql<string>`COALESCE(SUM(CASE WHEN ${realEstateFundMovements.direction} = 'debit' THEN ${realEstateFundMovements.amount} ELSE 0 END), 0)`,
+      })
+      .from(realEstateFundMovements)
+      .where(and(
+        eq(realEstateFundMovements.fundId, fundId),
+        eq(realEstateFundMovements.organizationId, orgId),
+        eq(realEstateFundMovements.status, "true"),
+      ))
+      .groupBy(realEstateFundMovements.currencyId);
+    return rows.map((r) => ({ currencyId: Number(r.currencyId), credit: toCents(r.credit), debit: toCents(r.debit) }));
+  }
+
   // ------------------------------------------------------------------ fonds
 
   async list(orgId: number) {
     const funds = await this.db
       .select()
       .from(realEstatePropertyFunds)
-      .where(eq(realEstatePropertyFunds.organizationId, orgId))
+      // Les comptes maintenance (par proprietaire) ne sont pas des fonds syndic : exclus de cette liste.
+      .where(and(eq(realEstatePropertyFunds.organizationId, orgId), sql`${realEstatePropertyFunds.type} <> 'maintenance'`))
       .orderBy(asc(realEstatePropertyFunds.name));
     if (!funds.length) return [];
     const links = await this.db
@@ -550,7 +622,15 @@ export class FundsService {
 
     if (input.propertyId != null) {
       await this.assertPropertiesInOrg(tx, [input.propertyId], orgId);
-      if (fund.scope === "shared") {
+      // Compte maintenance du proprietaire : couvre tous ses biens (pas de liste de biens rattaches).
+      if (fund.type === "maintenance") {
+        const [pr] = await tx
+          .select({ ownerId: realEstateProperties.ownerId })
+          .from(realEstateProperties)
+          .where(and(eq(realEstateProperties.id, input.propertyId), eq(realEstateProperties.organizationId, orgId)))
+          .limit(1);
+        if (!pr || Number(pr.ownerId) !== Number(fund.ownerId)) throw new BadRequestException("Ce bien n'appartient pas au proprietaire de ce compte maintenance.");
+      } else if (fund.scope === "shared") {
         const link = await tx
           .select({ id: realEstateFundProperties.id })
           .from(realEstateFundProperties)
@@ -582,6 +662,7 @@ export class FundsService {
     }
 
     const { treasuryId, counterpartId } = await this.ensureFundAccounts(tx, fund);
+    const isMaint = fund.type === "maintenance";
     const amountStr = fromCents(cents);
 
     const [ins] = await tx.insert(realEstateFundMovements).values({
@@ -616,13 +697,13 @@ export class FundsService {
             accountId: isCredit ? treasuryId : counterpartId,
             side: "DEBIT",
             amount: Number(amountStr),
-            description: isCredit ? "Compte syndic" : "Fonds syndic",
+            description: isCredit ? (isMaint ? "Caisse maintenance" : "Compte syndic") : (isMaint ? "Apport maintenance" : "Fonds syndic"),
           },
           {
             accountId: isCredit ? counterpartId : treasuryId,
             side: "CREDIT",
             amount: Number(amountStr),
-            description: isCredit ? "Fonds syndic" : "Compte syndic",
+            description: isCredit ? (isMaint ? "Apport maintenance" : "Fonds syndic") : (isMaint ? "Caisse maintenance" : "Compte syndic"),
           },
           ...(input.fundingLines
             ? [

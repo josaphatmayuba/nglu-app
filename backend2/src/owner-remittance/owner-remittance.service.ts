@@ -12,6 +12,7 @@ import {
   realEstateOwnerRemittanceProperties,
   realEstateOwnerRemittances,
   realEstateOwners,
+  realEstatePropertyFunds,
   realEstateProperties,
   realEstateRentPayments,
   subAccounts,
@@ -20,7 +21,8 @@ import type { Database } from "../database/types";
 import { LedgerService } from "../ledger/ledger.service";
 import { TreasuryResolver } from "../ledger/treasury-resolver";
 import { PropertyManagementService } from "../property-management/property-management.service";
-import type { CreateOwnerRemittanceDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
+import { FundsService } from "../real-estate-funds/funds.service";
+import type { CreateOwnerRemittanceDto, CreateMaintenanceDepositDto, PutOpeningBalancesDto, UpdateRemittanceSettingsDto } from "./dto/owner-remittance.dto";
 
 type Db = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -49,6 +51,15 @@ export function fromCents(cents: bigint): string {
   return `${neg ? "-" : ""}${whole.toString()}.${frac}`;
 }
 
+export interface MaintenanceAccountBalance {
+  currencyId: number;
+  currencyCode: string | null;
+  currencySymbol: string | null;
+  deposits: string;
+  paid: string;
+  balance: string;
+}
+
 export interface CurrencyBalance {
   currencyId: number;
   currencyCode: string | null;
@@ -67,6 +78,8 @@ export class OwnerRemittanceService {
     private readonly ledger: LedgerService,
     // Sous-caisses par activite (route "domus:cash"). Optionnel : repli sur un resolveur local.
     @Optional() private readonly treasuryResolver?: TreasuryResolver,
+    // Compte maintenance du proprietaire (fonds de type maintenance).
+    @Optional() private readonly funds?: FundsService,
   ) {}
 
   private _treasury?: TreasuryResolver;
@@ -98,8 +111,9 @@ export class OwnerRemittanceService {
   /**
    * Reste a remettre par devise =
    *   soldes d ouverture + loyers encaisses (biens du proprietaire, depuis le debut du mandat)
-   *   - maintenances payees paid_by = owner_kept (versements actifs, jamais planned_amount)
    *   - remises deja faites (status 'true').
+   * Les maintenances payees (paid_by = owner_kept) ne sont PAS deduites du loyer (decision du proprietaire) :
+   * maintenanceKept = maintenances payees depuis le compte maintenance du proprietaire (information).
    */
   async computeBalances(db: Db, owner: typeof realEstateOwners.$inferSelect, orgId: number): Promise<CurrencyBalance[]> {
     const start = OwnerRemittanceService.startDateOf(owner);
@@ -155,23 +169,17 @@ export class OwnerRemittanceService {
         and(
           eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId),
           eq(realEstateMaintenanceCosts.organizationId, orgId),
-          eq(realEstateMaintenanceCosts.paidBy, "owner_kept"),
           eq(realEstateMaintenanceCosts.isActive, 1),
         ),
       )
+      // Seuls les versements debites du compte maintenance de CE proprietaire comptent.
       .innerJoin(
-        realEstateMaintenanceRequests,
+        realEstatePropertyFunds,
         and(
-          eq(realEstateMaintenanceRequests.id, realEstateMaintenanceCosts.ticketId),
-          eq(realEstateMaintenanceRequests.organizationId, orgId),
-        ),
-      )
-      .innerJoin(
-        realEstateProperties,
-        and(
-          eq(realEstateProperties.id, realEstateMaintenanceRequests.propertyId),
-          eq(realEstateProperties.organizationId, orgId),
-          eq(realEstateProperties.ownerId, owner.id),
+          eq(realEstatePropertyFunds.id, realEstateMaintenanceCostPayments.sourceFundId),
+          eq(realEstatePropertyFunds.organizationId, orgId),
+          eq(realEstatePropertyFunds.type, "maintenance"),
+          eq(realEstatePropertyFunds.ownerId, owner.id),
         ),
       )
       .where(
@@ -185,6 +193,8 @@ export class OwnerRemittanceService {
       )
       .groupBy(costCur);
     for (const r of maintRows) if (r.currencyId != null) slot(Number(r.currencyId)).maint += toCents(r.total);
+    // Historique sans source (NULL) : compte comme debit du compte maintenance (regle par defaut).
+    for (const [cur, cents] of await this.legacyMaintenanceDebits(db, owner.id, orgId)) slot(cur).maint += cents;
 
     const remRows = await db
       .select({ currencyId: realEstateOwnerRemittances.currencyId, total: sql<string>`SUM(${realEstateOwnerRemittances.amount})` })
@@ -221,14 +231,125 @@ export class OwnerRemittanceService {
           rentCollected: fromCents(b.rent),
           maintenanceKept: fromCents(b.maint),
           remitted: fromCents(b.remitted),
-          remaining: fromCents(b.opening + b.rent - b.maint - b.remitted),
+          remaining: fromCents(b.opening + b.rent - b.remitted),
         };
       });
   }
 
+  private ownerLabel(owner: typeof realEstateOwners.$inferSelect) {
+    return String(owner.displayName || `Proprietaire ${owner.id}`).trim();
+  }
+
+  /**
+   * Versements owner_kept SANS source (source_fund_id et source_kind NULL = historique, jamais choisis explicitement
+   * depuis la tresorerie) : debit par defaut du compte maintenance du proprietaire du bien. Centimes par devise.
+   */
+  async legacyMaintenanceDebits(db: Db, ownerId: number, orgId: number): Promise<Map<number, bigint>> {
+    const cur = sql<number>`COALESCE(${realEstateMaintenanceCostPayments.currencyId}, ${realEstateMaintenanceCosts.currencyId})`;
+    const rows = await db
+      .select({ currencyId: cur, total: sql<string>`SUM(${realEstateMaintenanceCostPayments.amount})` })
+      .from(realEstateMaintenanceCostPayments)
+      .innerJoin(
+        realEstateMaintenanceCosts,
+        and(
+          eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId),
+          eq(realEstateMaintenanceCosts.organizationId, orgId),
+          eq(realEstateMaintenanceCosts.paidBy, "owner_kept"),
+          eq(realEstateMaintenanceCosts.isActive, 1),
+        ),
+      )
+      .innerJoin(
+        realEstateMaintenanceRequests,
+        and(eq(realEstateMaintenanceRequests.id, realEstateMaintenanceCosts.ticketId), eq(realEstateMaintenanceRequests.organizationId, orgId)),
+      )
+      .innerJoin(
+        realEstateProperties,
+        and(
+          eq(realEstateProperties.id, realEstateMaintenanceRequests.propertyId),
+          eq(realEstateProperties.organizationId, orgId),
+          eq(realEstateProperties.ownerId, ownerId),
+        ),
+      )
+      .where(
+        and(
+          eq(realEstateMaintenanceCostPayments.organizationId, orgId),
+          eq(realEstateMaintenanceCostPayments.isActive, 1),
+          sql`${realEstateMaintenanceCostPayments.sourceFundId} IS NULL`,
+          sql`${realEstateMaintenanceCostPayments.sourceKind} IS NULL`,
+        ),
+      )
+      .groupBy(cur);
+    const out = new Map<number, bigint>();
+    for (const r of rows) if (r.currencyId != null) out.set(Number(r.currencyId), toCents(r.total));
+    return out;
+  }
+
+  /** Compte maintenance : apports (credits) - maintenances payees depuis ce compte (debits), par devise. */
+  async getMaintenanceAccount(db: Db, ownerId: number, orgId: number) {
+    const fund = this.funds ? await this.funds.findOwnerMaintenanceFund(db as any, ownerId, orgId) : undefined;
+    const fundTotals = fund && this.funds ? await this.funds.currencyTotals(db as any, Number(fund.id), orgId) : [];
+    // Historique sans source : debit du compte (donc solde negatif tant que l apport n est pas saisi).
+    const legacy = await this.legacyMaintenanceDebits(db, ownerId, orgId);
+    const merged = new Map<number, { credit: bigint; debit: bigint }>();
+    for (const t of fundTotals) merged.set(t.currencyId, { credit: t.credit, debit: t.debit });
+    for (const [cur, cents] of legacy) {
+      const m = merged.get(cur) ?? { credit: ZERO, debit: ZERO };
+      merged.set(cur, { credit: m.credit, debit: m.debit + cents });
+    }
+    const totals = [...merged.entries()].map(([currencyId, v]) => ({ currencyId, ...v }));
+    if (!fund && !totals.length) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
+    const ids = totals.map((t) => t.currencyId);
+    const curRows = ids.length
+      ? await db.select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol }).from(currencies).where(inArray(currencies.id, ids))
+      : [];
+    return {
+      fundId: fund ? Number(fund.id) : null,
+      balances: totals
+        .sort((a, b) => a.currencyId - b.currencyId)
+        .map((t) => {
+          const c = curRows.find((x) => Number(x.id) === t.currencyId);
+          return {
+            currencyId: t.currencyId,
+            currencyCode: c?.code ?? null,
+            currencySymbol: c?.symbol ?? null,
+            deposits: fromCents(t.credit),
+            paid: fromCents(t.debit),
+            balance: fromCents(t.credit - t.debit),
+          };
+        }),
+    };
+  }
+
+  /** Apport du proprietaire au compte maintenance : credit du fonds (Debit caisse / Credit Apport maintenance), jamais un revenu. */
+  async addMaintenanceDeposit(ownerId: number, dto: CreateMaintenanceDepositDto, orgId: number, userId: number) {
+    if (!this.funds) throw new BadRequestException("Fonds indisponibles.");
+    const funds = this.funds;
+    const result = await this.db.transaction(async (tx) => {
+      const owner = await this.getOwner(tx, ownerId, orgId, true);
+      const fund = await funds.ensureOwnerMaintenanceFund(tx, ownerId, this.ownerLabel(owner), orgId);
+      return funds.recordMovement(tx, {
+        fundId: Number(fund.id),
+        orgId,
+        direction: "credit",
+        amount: dto.amount,
+        currencyId: dto.currency_id,
+        movementDate: dto.date,
+        sourceType: "owner_deposit",
+        sourceId: null,
+        paymentMethod: dto.payment_method,
+        note: dto.note ?? null,
+        userId,
+      });
+    });
+    return { movement: result.movement, account: await this.getMaintenanceAccount(this.db, ownerId, orgId) };
+  }
+
   async getBalance(ownerId: number, orgId: number) {
     const owner = await this.getOwner(this.db, ownerId, orgId);
+    const maintenanceAccount = await this.getMaintenanceAccount(this.db, ownerId, orgId);
     return {
+      maintenanceFundId: maintenanceAccount.fundId,
+      maintenanceAccount: maintenanceAccount.balances,
       ownerId: owner.id,
       isSelfOwned: Number(owner.isSelfOwned) === 1,
       is_self_owned: Number(owner.isSelfOwned) === 1,

@@ -73,6 +73,8 @@ function setup(overrides: Partial<{ owner: any; remitted: any[] }> = {}) {
   const fake = makeDb(data);
   const ledger = { post: jest.fn().mockResolvedValue({ id: 321 }), reverse: jest.fn().mockResolvedValue({ reversalEntryId: 322 }) };
   const svc = new OwnerRemittanceService(fake.db, ledger as any);
+  // Historique sans source : stub vide par defaut (le faux Database renvoie les memes lignes pour toute requete sur la table).
+  jest.spyOn(svc, "legacyMaintenanceDebits").mockResolvedValue(new Map());
   return { svc, ledger, ...fake };
 }
 
@@ -88,7 +90,7 @@ describe("toCents / fromCents", () => {
 });
 
 describe("OwnerRemittanceService.getBalance", () => {
-  it("reste = ouverture + loyers - maintenances gardees - remises, par devise, avec la devise", async () => {
+  it("reste = ouverture + loyers - remises (maintenances non deduites), par devise, avec la devise", async () => {
     const { svc } = setup();
     const res = await svc.getBalance(9, 1);
     expect(res.startDate).toBe("2026-01-01");
@@ -99,7 +101,7 @@ describe("OwnerRemittanceService.getBalance", () => {
       rentCollected: "1000.10",
       maintenanceKept: "200.05",
       remitted: "300.00",
-      remaining: "600.05",
+      remaining: "800.10",
     });
     const cdf = res.balances.find((b) => b.currencyId === 2)!;
     expect(cdf).toMatchObject({ currencyCode: "CDF", remaining: "500.00" });
@@ -129,19 +131,19 @@ describe("OwnerRemittanceService.getBalance", () => {
 describe("OwnerRemittanceService.createRemittance", () => {
   it("bloque une remise superieure au reste (centime pres)", async () => {
     const { svc, ledger } = setup();
-    await expect(svc.createRemittance(9, dto({ amount: 600.06 }) as any, 1, 5)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.createRemittance(9, dto({ amount: 800.11 }) as any, 1, 5)).rejects.toBeInstanceOf(BadRequestException);
     expect(ledger.post).not.toHaveBeenCalled();
   });
 
   it("accepte exactement le reste, ecrit debit remise / credit tresorerie, cle d idempotence", async () => {
     const { svc, ledger, inserts, updates } = setup();
-    const res = await svc.createRemittance(9, dto({ amount: 600.05, kept_amount: 10 }) as any, 1, 5);
-    expect(res).toMatchObject({ id: 55, amount: "600.05", keptAmount: "10.00", remainingAfter: "0.00", journalEntryId: 321 });
+    const res = await svc.createRemittance(9, dto({ amount: 800.10, kept_amount: 10 }) as any, 1, 5);
+    expect(res).toMatchObject({ id: 55, amount: "800.10", keptAmount: "10.00", remainingAfter: "0.00", journalEntryId: 321 });
     const call = ledger.post.mock.calls[0];
     expect(call[0]).toMatchObject({ sourceModule: "owner_remittance", idempotencyKey: "owner-remittance:55", currencyId: 1 });
     expect(call[0].lines.map((l: any) => l.side)).toEqual(["DEBIT", "CREDIT"]);
     expect(call[1]).toBe(1);
-    expect(inserts[0].values).toMatchObject({ organizationId: 1, ownerId: 9, amount: "600.05", status: "true" });
+    expect(inserts[0].values).toMatchObject({ organizationId: 1, ownerId: 9, amount: "800.10", status: "true" });
     expect(updates.some((u) => u.table === realEstateOwnerRemittances && u.set.journalEntryId === 321)).toBe(true);
   });
 
@@ -247,9 +249,76 @@ describe("Syndic exclu du reste a remettre (migration 0348)", () => {
     const res = await svc.getBalance(9, 1);
     const usd = res.balances.find((b) => b.currencyId === 1)!;
     expect(usd.rentCollected).toBe("1000.10");
-    expect(usd.remaining).toBe("600.05");
+    expect(usd.remaining).toBe("800.10");
     // Aucune requete sur les tables du syndic : le reste a remettre ne lit que real_estate_rent_payments.
     expect(queries.some((q) => feeTables.includes(q.table as any))).toBe(false);
     expect(queries.some((q) => q.table === realEstateRentPayments)).toBe(true);
+  });
+});
+
+describe("Compte maintenance du proprietaire", () => {
+  function withFunds() {
+    const { svc } = setup();
+    const funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      ensureOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      currencyTotals: jest.fn().mockResolvedValue([{ currencyId: 1, credit: BigInt(50000), debit: BigInt(12005) }]),
+      recordMovement: jest.fn().mockResolvedValue({ movement: { id: 5, amount: "500.00" }, idempotent: false }),
+    };
+    (svc as any).funds = funds;
+    return { svc, funds };
+  }
+
+  it("solde = apports - maintenances payees depuis le compte, par devise, 2 decimales, avec la devise", async () => {
+    const { svc } = withFunds();
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceFundId).toBe(77);
+    expect(res.maintenanceAccount).toEqual([
+      { currencyId: 1, currencyCode: "USD", currencySymbol: "$", deposits: "500.00", paid: "120.05", balance: "379.95" },
+    ]);
+    // Le reste a remettre ne depend pas du compte maintenance.
+    expect(res.balances.find((b: any) => b.currencyId === 1)!.remaining).toBe("800.10");
+  });
+
+  it("apport = credit owner_deposit du fonds maintenance (pas de revenu)", async () => {
+    const { svc, funds } = withFunds();
+    const out = await svc.addMaintenanceDeposit(9, { date: "2026-12-03", currency_id: 1, amount: 500, payment_method: "cash" } as any, 1, 4);
+    expect(funds.ensureOwnerMaintenanceFund).toHaveBeenCalledWith(expect.anything(), 9, "Mme X", 1);
+    expect(funds.recordMovement).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      fundId: 77, orgId: 1, direction: "credit", sourceType: "owner_deposit", currencyId: 1, amount: 500,
+    }));
+    expect(out.account.balances[0].balance).toBe("379.95");
+  });
+});
+
+describe("Historique sans source = debit du compte maintenance", () => {
+  it("versements owner_kept sans source (NULL) : solde negatif par devise, sans fonds, reste a remettre inchange", async () => {
+    const { svc } = setup();
+    (svc as any).funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue(undefined),
+      currencyTotals: jest.fn(),
+    };
+    (svc.legacyMaintenanceDebits as jest.Mock).mockResolvedValue(new Map([[1, BigInt(347654)], [2, BigInt(150400000)]]));
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceFundId).toBeNull();
+    expect(res.maintenanceAccount).toEqual([
+      { currencyId: 1, currencyCode: "USD", currencySymbol: "$", deposits: "0.00", paid: "3476.54", balance: "-3476.54" },
+      { currencyId: 2, currencyCode: "CDF", currencySymbol: "FC", deposits: "0.00", paid: "1504000.00", balance: "-1504000.00" },
+    ]);
+    // maintenanceKept = versements du compte (200.05 mock) + historique ; le reste ne les deduit pas.
+    const usd = res.balances.find((b: any) => b.currencyId === 1)!;
+    expect(usd.maintenanceKept).toBe("3676.59");
+    expect(usd.remaining).toBe("800.10");
+  });
+
+  it("apport + historique : le solde = apports - debits du fonds - historique", async () => {
+    const { svc } = setup();
+    (svc as any).funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      currencyTotals: jest.fn().mockResolvedValue([{ currencyId: 1, credit: BigInt(50000), debit: BigInt(1000) }]),
+    };
+    (svc.legacyMaintenanceDebits as jest.Mock).mockResolvedValue(new Map([[1, BigInt(4000)]]));
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceAccount[0]).toMatchObject({ deposits: "500.00", paid: "50.00", balance: "450.00" });
   });
 });

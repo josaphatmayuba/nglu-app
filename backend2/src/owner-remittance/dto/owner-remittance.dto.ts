@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsIn,
   Matches,
   ValidateIf,
   IsInt,
@@ -134,4 +135,33 @@ export class VoidOwnerRemittanceDto {
   @IsNotEmpty()
   @MaxLength(255)
   reason: string;
+}
+
+export class CreateMaintenanceDepositDto {
+  @ApiProperty({ example: "2026-12-03" })
+  @IsDateString()
+  date: string;
+
+  @ApiProperty()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  currency_id: number;
+
+  @ApiProperty({ description: "Apport du proprietaire pour la maintenance (2 decimales max)." })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(9999999999999)
+  amount: number;
+
+  @ApiProperty({ example: "cash", enum: ["cash", "bank", "mobile_money", "other"] })
+  @IsIn(["cash", "bank", "mobile_money", "other"])
+  payment_method: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
 }

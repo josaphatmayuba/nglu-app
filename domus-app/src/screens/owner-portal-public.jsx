@@ -14,7 +14,9 @@ import { PAID_BY_DEPOSIT_LABEL, isDepositMethod, rentAppliedOf } from "../deposi
 
 function fmtDate(dateLike) {
   if (!dateLike) return "—";
-  const d = new Date(dateLike);
+  // Date seule = jour civil LOCAL (new Date('2026-12-01') = minuit UTC -> veille a l ouest de UTC).
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.000)?Z$)/.exec(String(dateLike));
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12) : new Date(dateLike);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
 }

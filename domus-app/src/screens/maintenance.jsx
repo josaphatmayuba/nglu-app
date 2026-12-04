@@ -1123,6 +1123,18 @@ function TicketModal({ value, properties, units, currencyOptions, defaultCurrenc
 }
 
 const costMethodOptions = () => [["cash", t("Cash")], ["bank", t("Banque")], ["mobile_money", t("Mobile money")], ["cheque", t("Cheque")]];
+// Compte source choisi -> champs de l'API (compte maintenance, fonds, ou tresorerie caisse/banque).
+function sourceFields(form) {
+  const key = form.sourceKey || "";
+  if (key === "maintenance") return { sourceAccount: "maintenance" };
+  if (key.startsWith("fund:")) return { sourceFundId: Number(key.slice(5)) };
+  if (key.startsWith("treasury:")) return { sourceAccount: "treasury", paymentMethod: key.slice(9) };
+  return {};
+}
+function sourceBalancesText(opt) {
+  const list = (opt?.balances || []).filter((b) => b.balance != null);
+  return list.length ? list.map((b) => moneyExact(b.balance, b.currencyCode || "")).join(" · ") : "";
+}
 const costMethodLabel = (method) => costMethodOptions().find(([key]) => key === method)?.[1] || method;
 
 const PAY_STATUS_LABEL = { unpaid: "Non payé", partial: "Partiel", paid: "Payé" };
@@ -1189,7 +1201,13 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
       paymentDate: todayLocal(),
       paymentMethod: cost.paymentMethod || "cash",
       file: null,
+      sources: null,
+      sourceKey: "",
     });
+    // Comptes sources : compte maintenance du proprietaire, fonds, caisse / banque (defaut propose par l API).
+    api.maintenanceCostPaymentSources(cost.id)
+      .then((res) => setPayForm((cur) => (cur && cur.costId === cost.id ? { ...cur, sources: res?.options || [], sourceKey: res?.defaultKey || "treasury:cash" } : cur)))
+      .catch(() => setPayForm((cur) => (cur && cur.costId === cost.id ? { ...cur, sources: [], sourceKey: "" } : cur)));
   };
 
   const submitPayment = async () => {
@@ -1202,7 +1220,12 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
     try {
       await api.addMaintenanceCostPayment(
         payForm.costId,
-        { amount: payForm.amount, paymentMethod: payForm.paymentMethod, paymentDate: payForm.paymentDate || undefined },
+        {
+          amount: payForm.amount,
+          paymentMethod: payForm.paymentMethod,
+          paymentDate: payForm.paymentDate || undefined,
+          ...sourceFields(payForm),
+        },
         payForm.file,
       );
       setPayForm(null);
@@ -1370,6 +1393,17 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
                     {payForm && payForm.costId === cost.id && (
                       <div className="mcost-payform">
                         <DomusPropertyField label={t("Date")} type="date" value={payForm.paymentDate} onChange={(paymentDate) => setPayForm((cur) => ({ ...cur, paymentDate }))} />
+                        {Array.isArray(payForm.sources) && payForm.sources.length > 0 && (
+                          <label className="domus-property-field">
+                            <span>{t("Compte source")}</span>
+                            <select value={payForm.sourceKey} style={{ minHeight: 44 }} onChange={(e) => setPayForm((cur) => ({ ...cur, sourceKey: e.target.value }))}>
+                              {payForm.sources.map((o) => (
+                                <option key={o.key} value={o.key}>{o.label}{sourceBalancesText(o) ? ` (${sourceBalancesText(o)})` : ""}</option>
+                              ))}
+                            </select>
+                            <small className="muted">{t("Seul le compte choisi est débité.")}</small>
+                          </label>
+                        )}
                         <DomusPropertySelect label={t("Paiement")} value={payForm.paymentMethod} onChange={(paymentMethod) => setPayForm((cur) => ({ ...cur, paymentMethod }))} options={costMethodOptions()} />
                         <DomusPropertyField label={tf(t("Montant du versement ({sym})"), { sym })} type="number" value={payForm.amount} onChange={(amount) => setPayForm((cur) => ({ ...cur, amount }))} helper={tf(t("Reste à payer : {rest}"), { rest: moneyExact(cost.remainingAmount, sym) })} />
                         <label className="domus-property-field">

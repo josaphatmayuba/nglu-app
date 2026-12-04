@@ -1389,6 +1389,8 @@ export const realEstatePropertyFunds = mysqlTable("real_estate_property_funds", 
   allowNegative: tinyint("allow_negative").default(0).notNull(),
   // Gestionnaire syndic du fonds (migration 0348) ; une personne peut gerer plusieurs fonds.
   managerUserId: bigint("manager_user_id", { mode: "number" }),
+  // Compte maintenance d un proprietaire : type = maintenance, owner_id renseigne (migration 0350).
+  ownerId: bigint("owner_id", { mode: "number" }),
   // Declarations du gestionnaire soumises a approbation (migration 0348).
   requireApproval: tinyint("require_approval").default(1).notNull(),
   isActive: tinyint("is_active").default(1).notNull(),
@@ -1867,6 +1869,10 @@ export const realEstateMaintenanceCostPayments = mysqlTable("real_estate_mainten
   paymentMethod: varchar("payment_method", { length: 50 }).default("cash").notNull(),
   receiptUrl: varchar("receipt_url", { length: 500 }),
   notes: text("notes"),
+  // Fonds debite par ce versement (compte maintenance, fonds syndic...) ; NULL = tresorerie classique (migration 0351).
+  sourceFundId: bigint("source_fund_id", { mode: "number" }),
+  // fund | treasury ; NULL = historique sans source (owner_kept -> debit du compte maintenance, migration 0352).
+  sourceKind: varchar("source_kind", { length: 20 }),
   ledgerRelatedId: varchar("ledger_related_id", { length: 64 }),
   idempotencyKey: varchar("idempotency_key", { length: 100 }),
   journalEntryId: bigint("journal_entry_id", { mode: "number" }),

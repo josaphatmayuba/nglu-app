@@ -10,6 +10,7 @@ import { ApiError, Loading } from "./dashboard.jsx";
 import { Metric, MetricsGrid, ImmoToolbar } from "./ui.jsx";
 import { Modal, FormSection, DomusPropertyField, ModalActions } from "./biens.jsx";
 import { useConfirm, usePrompt, useToast } from "../components/Dialog.jsx";
+import { fmtDateShort } from "../rentBookUtils.js";
 
 const METHODS = [["cash", "Espèces"], ["bank", "Banque"], ["mobile_money", "Mobile money"]];
 const AMOUNT_RE = /^\d{1,13}([.,]\d{1,2})?$/;
@@ -46,9 +47,10 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
       .then(([balance, remittances]) => ({ balance, remittances })),
     [owner.id],
   );
-  const [sub, setSub] = useState(null); // "remit" | "settings"
+  const [sub, setSub] = useState(null); // "remit" | "settings" | "deposit"
 
   const balances = Array.isArray(data?.balance?.balances) ? data.balance.balances : [];
+  const maintAccount = Array.isArray(data?.balance?.maintenanceAccount) ? data.balance.maintenanceAccount : [];
   const remittances = Array.isArray(data?.remittances) ? data.remittances : [];
   const propName = useMemo(() => new Map(properties.map((p) => [Number(p.id), p.name || p.title || `#${p.id}`])), [properties]);
 
@@ -80,7 +82,7 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
     <>
       <Modal
         title={tf(t("Compte propriétaire — {name}"), { name: owner._name })}
-        subtitle={t("Loyers encaissés, maintenances gardées et remises")}
+        subtitle={t("Loyers encaissés, compte maintenance et remises")}
         icon={<Wallet size={20} />}
         className="domus-property-modal"
         onClose={onClose}
@@ -103,7 +105,6 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                   <MetricsGrid>
                     <Metric tone="brand" icon={<Wallet size={20} />} label={t("Solde d'ouverture")} value={fmtMoney(b.openingBalance, cur(b))} />
                     <Metric tone="green" icon={<Wallet size={20} />} label={t("Loyers encaissés")} value={fmtMoney(b.rentCollected, cur(b))} />
-                    <Metric tone="amber" icon={<Wallet size={20} />} label={t("Maintenances gardées")} value={fmtMoney(b.maintenanceKept, cur(b))} />
                     <Metric tone="brand" icon={<HandCoins size={20} />} label={t("Déjà remis")} value={fmtMoney(b.remitted, cur(b))} />
                     <Metric tone="green" icon={<HandCoins size={20} />} label={t("Reste à remettre")} value={fmtMoney(b.remaining, cur(b))}
                       valueColor={toCents(b.remaining, true) < 0 ? "#be123c" : undefined} />
@@ -111,9 +112,31 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                 </div>
               ))}
 
+              <FormSection icon={<Wallet size={14} />} title={t("Compte maintenance")}>
+                <p style={{ color: "#71717a", margin: "0 0 8px", fontSize: 13 }}>
+                  {t("Apports du propriétaire − maintenances payées depuis ce compte. Le solde peut être négatif tant que l'apport n'est pas saisi.")}
+                </p>
+                {maintAccount.length === 0 ? (
+                  <p style={{ color: "#71717a" }}>{t("Aucun apport enregistré.")}</p>
+                ) : maintAccount.map((m) => (
+                  <div key={m.currencyId}>
+                    <h4 style={{ margin: "4px 0 8px" }}>{m.currencyCode || cur(m)}</h4>
+                    <MetricsGrid>
+                      <Metric tone="green" icon={<Wallet size={20} />} label={t("Apports")} value={fmtMoney(m.deposits, cur(m))} />
+                      <Metric tone="amber" icon={<Wallet size={20} />} label={t("Maintenances payées")} value={fmtMoney(m.paid, cur(m))} />
+                      <Metric tone="brand" icon={<Wallet size={20} />} label={t("Solde du compte maintenance")} value={fmtMoney(m.balance, cur(m))}
+                        valueColor={toCents(m.balance, true) < 0 ? "#be123c" : undefined} />
+                    </MetricsGrid>
+                  </div>
+                ))}
+              </FormSection>
+
               <ImmoToolbar>
                 <button type="button" className="immo-btn primary" style={{ minHeight: 44 }} onClick={() => setSub("remit")}>
                   <HandCoins size={16} /> {t("Remettre au propriétaire")}
+                </button>
+                <button type="button" className="immo-btn" style={{ minHeight: 44 }} onClick={() => setSub("deposit")}>
+                  <Plus size={16} /> {t("Apport maintenance")}
                 </button>
                 <button type="button" className="immo-btn" style={{ minHeight: 44 }} onClick={() => setSub("settings")}>
                   <Settings2 size={16} /> {t("Réglages")}
@@ -133,7 +156,7 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                             <strong style={voided ? { textDecoration: "line-through" } : undefined}>{fmtMoney(r.amount, cur(r))}</strong>
                             {voided && <span className="immo-mini-badge" style={{ marginLeft: 8 }}>{t("Annulée")}</span>}
                             <div style={{ fontSize: 13, color: "#52525b" }}>
-                              {String(r.remittanceDate || "").slice(0, 10)} · {t((METHODS.find(([k]) => k === r.paymentMethod) || [0, r.paymentMethod])[1])}
+                              {fmtDateShort(r.remittanceDate)} · {t((METHODS.find(([k]) => k === r.paymentMethod) || [0, r.paymentMethod])[1])}
                               {toCents(r.keptAmount) > 0 && ` · ${t("Gardé")} ${fmtMoney(r.keptAmount, cur(r))}`}
                             </div>
                             {r.note && <div style={{ fontSize: 13, color: "#71717a" }}>{r.note}</div>}
@@ -162,6 +185,10 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
 
       {sub === "remit" && (
         <RemitModal owner={owner} balances={balances} properties={properties} onClose={() => setSub(null)}
+          onDone={async () => { setSub(null); await afterChange(); }} />
+      )}
+      {sub === "deposit" && (
+        <DepositModal owner={owner} onClose={() => setSub(null)}
           onDone={async () => { setSub(null); await afterChange(); }} />
       )}
       {sub === "settings" && (
@@ -263,6 +290,70 @@ function RemitModal({ owner, balances, properties, onClose, onDone }) {
             ))}
           </FormSection>
         )}
+        {problem && <div className="api-error">{problem}</div>}
+      </div>
+      {err && <div className="api-error" style={{ margin: "0 24px" }}>{err}</div>}
+      <ModalActions busy={busy} disabled={!valid} onClose={onClose} onSave={save} />
+    </Modal>
+  );
+}
+
+// Apport du propriétaire au compte maintenance (crédit du compte, jamais un revenu).
+function DepositModal({ owner, onClose, onDone }) {
+  const toast = useToast();
+  const { data: currencies } = useApi(() => api.currencies().catch(() => []), []);
+  const list = Array.isArray(currencies) ? currencies : [];
+  const [currencyId, setCurrencyId] = useState("");
+  const [date, setDate] = useState(today());
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState("cash");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const curId = currencyId || (list[0]?.id ?? "");
+  const curRow = list.find((c) => String(c.id) === String(curId));
+  const amountC = toCents(amount);
+  const problem = amount.trim() && amountC == null ? t("Montant invalide (2 décimales maximum).") : "";
+  const valid = !!curId && !!amountC && amountC > 0 && !problem && !!date;
+
+  async function save() {
+    setBusy(true); setErr("");
+    try {
+      await api.ownerMaintenanceDeposit(owner.id, {
+        date, currency_id: Number(curId), amount: Number(centsToStr(amountC)), payment_method: method,
+        ...(note.trim() ? { note: note.trim() } : {}),
+      });
+      toast.success(t("Apport enregistré."));
+      await onDone();
+    } catch (e) {
+      setErr(e.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={t("Apport maintenance")} subtitle={owner._name} icon={<Wallet size={20} />} className="domus-property-modal" onClose={onClose}>
+      <div className="domus-property-form">
+        <FormSection icon={<Wallet size={14} />} title={t("Apport du propriétaire")}>
+          <div className="domus-property-form-grid">
+            <DomusPropertyField label={t("Date")} type="date" value={date} onChange={setDate} required />
+            <label className="domus-property-field">
+              <span>{t("Devise")}<b> *</b></span>
+              <select value={curId} onChange={(e) => setCurrencyId(e.target.value)} style={{ minHeight: 44 }}>
+                {list.map((c) => <option key={c.id} value={c.id}>{c.currencyCode} ({c.currencySymbol || c.currencyCode})</option>)}
+              </select>
+            </label>
+          </div>
+          <DomusPropertyField label={`${t("Montant")}${curRow ? ` (${curRow.currencySymbol || curRow.currencyCode})` : ""}`} value={amount} onChange={setAmount} required placeholder="0.00" />
+          <label className="domus-property-field">
+            <span>{t("Moyen de paiement")}<b> *</b></span>
+            <select value={method} onChange={(e) => setMethod(e.target.value)} style={{ minHeight: 44 }}>
+              {METHODS.map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}
+            </select>
+          </label>
+          <DomusPropertyField label={t("Note")} value={note} onChange={setNote} placeholder={t("Optionnel")} textarea />
+        </FormSection>
         {problem && <div className="api-error">{problem}</div>}
       </div>
       {err && <div className="api-error" style={{ margin: "0 24px" }}>{err}</div>}

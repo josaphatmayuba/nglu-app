@@ -193,6 +193,30 @@ describe("versement de maintenance paid_by=syndic", () => {
     expect(ledger.post.mock.calls[0][0].lines.find((l: any) => l.side === "CREDIT").accountId).toBe(1);
   });
 
+  it("owner_kept + compte source choisi (compte maintenance) : debite ce fonds seul, pas de charge ni de caisse", async () => {
+    const { svc, inserts, ledger, funds } = setup();
+    await svc.recordMaintenanceCostPayment(cost({ paidBy: "owner_kept", fundId: null }), { ...pay, sourceFundId: 31 }, ORG, 9);
+    expect(funds.recordMovement).toHaveBeenCalledTimes(1);
+    expect(funds.recordMovement.mock.calls[0][1]).toMatchObject({ fundId: 31, direction: "debit", amount: "250.50", sourceType: "maintenance_payment" });
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].vals).toMatchObject({ sourceFundId: 31 });
+    expect(ledger.post).not.toHaveBeenCalled();
+  });
+
+  it("marqueur source_kind enregistre : treasury explicite distinguable du NULL historique", async () => {
+    const { svc, inserts } = setup();
+    await svc.recordMaintenanceCostPayment(cost({ paidBy: "owner_kept", fundId: null }), { ...pay, sourceKind: "treasury" }, ORG, 9);
+    expect(inserts[0].vals.sourceKind).toBe("treasury");
+    expect(inserts[0].vals.sourceFundId).toBeNull();
+  });
+
+  it("source = tresorerie (fundId neutralise) : aucun mouvement de fonds, sourceFundId NULL", async () => {
+    const { svc, inserts, funds } = setup();
+    await svc.recordMaintenanceCostPayment(cost({ paidBy: "owner_kept", fundId: null }), pay, ORG, 9);
+    expect(funds.recordMovement).not.toHaveBeenCalled();
+    expect(inserts[0].vals.sourceFundId).toBeNull();
+  });
+
   it("solde insuffisant : 400 et aucune ecriture", async () => {
     const { svc, ledger } = setup({
       recordMovement: jest.fn().mockRejectedValue(new BadRequestException("Solde insuffisant dans le fonds")),
