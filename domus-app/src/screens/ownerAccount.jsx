@@ -10,6 +10,7 @@ import { ApiError, Loading } from "./dashboard.jsx";
 import { Metric, MetricsGrid, ImmoToolbar } from "./ui.jsx";
 import { Modal, FormSection, DomusPropertyField, ModalActions } from "./biens.jsx";
 import { useConfirm, usePrompt, useToast } from "../components/Dialog.jsx";
+import { fmtDateShort } from "../rentBookUtils.js";
 
 const METHODS = [["cash", "Espèces"], ["bank", "Banque"], ["mobile_money", "Mobile money"]];
 const AMOUNT_RE = /^\d{1,13}([.,]\d{1,2})?$/;
@@ -155,7 +156,7 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                             <strong style={voided ? { textDecoration: "line-through" } : undefined}>{fmtMoney(r.amount, cur(r))}</strong>
                             {voided && <span className="immo-mini-badge" style={{ marginLeft: 8 }}>{t("Annulée")}</span>}
                             <div style={{ fontSize: 13, color: "#52525b" }}>
-                              {String(r.remittanceDate || "").slice(0, 10)} · {t((METHODS.find(([k]) => k === r.paymentMethod) || [0, r.paymentMethod])[1])}
+                              {fmtDateShort(r.remittanceDate)} · {t((METHODS.find(([k]) => k === r.paymentMethod) || [0, r.paymentMethod])[1])}
                               {toCents(r.keptAmount) > 0 && ` · ${t("Gardé")} ${fmtMoney(r.keptAmount, cur(r))}`}
                             </div>
                             {r.note && <div style={{ fontSize: 13, color: "#71717a" }}>{r.note}</div>}
