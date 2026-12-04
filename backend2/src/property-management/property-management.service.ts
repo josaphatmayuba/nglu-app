@@ -8248,6 +8248,10 @@ export class PropertyManagementService implements OnModuleInit {
       if (!this.funds) throw new BadRequestException("Fonds syndic indisponible.");
       await this.funds.assertFundUsable(input.fundId, orgId);
     }
+    // Compte source du paye initial (defaut owner_kept = compte maintenance du proprietaire), resolu avant toute ecriture.
+    const initialSource = paidC > 0
+      ? await this.resolveMaintenancePaymentSource({ ticketId, paidBy: input.paidBy ?? null }, input, orgId)
+      : { sourceFundId: null, sourceKind: null, treasury: false };
 
     // Projet analytique du chantier (pour ventiler la depense au grand livre).
     const [ticket] = await this.db
@@ -8298,7 +8302,7 @@ export class PropertyManagementService implements OnModuleInit {
             currencyId: input.currencyId ?? null,
             projectId,
             paidBy: input.paidBy ?? null,
-            fundId: input.fundId ?? null,
+            fundId: initialSource.treasury ? null : (input.fundId ?? null),
           },
           {
             amountCents: paidC,
@@ -8306,6 +8310,8 @@ export class PropertyManagementService implements OnModuleInit {
             paidDate: input.paymentDate ?? null,
             notes: input.notes ?? null,
             receiptUrl,
+            sourceFundId: initialSource.sourceFundId,
+            sourceKind: initialSource.sourceKind as "fund" | "treasury" | null,
           },
           orgId,
           userId,
@@ -8336,7 +8342,7 @@ export class PropertyManagementService implements OnModuleInit {
   // Un versement = l evenement comptable : ecriture legacy + ecriture ledger (relatedId mp:<id>) + approbation.
   private async recordMaintenanceCostPayment(
     cost: { id: number; ticketId: number; type: string; description: string; vendorName: string | null; currencyId: number | null; projectId: number | null; paidBy?: string | null; fundId?: number | null },
-    pay: { amountCents: number; paymentMethod: string; paidDate: string | null; notes: string | null; receiptUrl: string | null; sourceFundId?: number | null },
+    pay: { amountCents: number; paymentMethod: string; paidDate: string | null; notes: string | null; receiptUrl: string | null; sourceFundId?: number | null; sourceKind?: "fund" | "treasury" | null },
     orgId: number,
     userId?: number,
     // true : controle versement <= reste sous verrou (SELECT FOR UPDATE sur le cout) avant l INSERT.
@@ -8374,6 +8380,7 @@ export class PropertyManagementService implements OnModuleInit {
       receiptUrl: pay.receiptUrl,
       notes: pay.notes,
       sourceFundId: sourceFundId ?? null,
+      sourceKind: pay.sourceKind ?? null,
       createdBy: userId ?? null,
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
@@ -8560,8 +8567,43 @@ export class PropertyManagementService implements OnModuleInit {
     options.push({ key: "treasury:cash", type: "treasury", method: "cash", label: "Caisse (espèces)" });
     options.push({ key: "treasury:bank", type: "treasury", method: "bank", label: "Banque" });
     options.push({ key: "treasury:mobile_money", type: "treasury", method: "mobile_money", label: "Mobile money" });
-    const defaultKey = cost.paidBy === "syndic" && cost.fundId ? `fund:${cost.fundId}` : existing && cost.paidBy === "owner_kept" ? "maintenance" : "treasury:cash";
+    const defaultKey = cost.paidBy === "syndic" && cost.fundId ? `fund:${cost.fundId}` : owner && cost.paidBy === "owner_kept" ? "maintenance" : "treasury:cash";
     return { defaultKey, options };
+  }
+
+  /**
+   * Compte source d un versement : explicite (fonds / compte maintenance / tresorerie) ou defaut.
+   * Defaut d un cout owner_kept : compte maintenance du proprietaire (cree si absent). sourceKind marque
+   * un choix explicite (fund | treasury) ; NULL n existe que pour l historique.
+   */
+  private async resolveMaintenancePaymentSource(
+    cost: { ticketId: number; paidBy?: string | null },
+    input: { sourceFundId?: number; sourceAccount?: "maintenance" | "treasury" },
+    orgId: number,
+  ): Promise<{ sourceFundId: number | null; sourceKind: "fund" | "treasury" | null; treasury: boolean }> {
+    if (input.sourceFundId) {
+      if (!this.funds) throw new BadRequestException("Fonds indisponibles.");
+      const f = await this.funds.assertFundUsable(Number(input.sourceFundId), orgId);
+      if (f.type === "maintenance") {
+        const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
+        if (!owner || Number(f.ownerId) !== owner.ownerId) throw new BadRequestException("Ce compte maintenance n'est pas celui du proprietaire du bien.");
+      }
+      return { sourceFundId: Number(f.id), sourceKind: "fund", treasury: false };
+    }
+    if (input.sourceAccount === "treasury") return { sourceFundId: null, sourceKind: "treasury", treasury: true };
+    const wantsMaintenance = input.sourceAccount === "maintenance" || (cost.paidBy === "owner_kept" && !input.sourceAccount);
+    if (wantsMaintenance) {
+      const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
+      if (!owner) {
+        if (input.sourceAccount === "maintenance") throw new BadRequestException("Ce bien n'a pas de proprietaire : pas de compte maintenance.");
+      } else if (this.funds) {
+        const f = await this.db.transaction((tx) => this.funds!.ensureOwnerMaintenanceFund(tx, owner.ownerId, owner.name, orgId));
+        return { sourceFundId: Number(f.id), sourceKind: "fund", treasury: false };
+      } else if (input.sourceAccount === "maintenance") {
+        throw new BadRequestException("Fonds indisponibles.");
+      }
+    }
+    return { sourceFundId: null, sourceKind: null, treasury: false };
   }
 
   async addMaintenanceCostPayment(
@@ -8578,27 +8620,7 @@ export class PropertyManagementService implements OnModuleInit {
     if (amountC > PropertyManagementService.toCents(remainingAmount)) {
       throw new BadRequestException("Le versement depasse le reste a payer.");
     }
-    // Compte source : explicite (fonds / compte maintenance / tresorerie) ou defaut selon le cout.
-    let sourceFundId: number | null = null;
-    if (input.sourceFundId) {
-      if (!this.funds) throw new BadRequestException("Fonds indisponibles.");
-      const f = await this.funds.assertFundUsable(Number(input.sourceFundId), orgId);
-      if (f.type === "maintenance") {
-        const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
-        if (!owner || Number(f.ownerId) !== owner.ownerId) throw new BadRequestException("Ce compte maintenance n'est pas celui du proprietaire du bien.");
-      }
-      sourceFundId = Number(f.id);
-    } else if (input.sourceAccount === "maintenance") {
-      if (!this.funds) throw new BadRequestException("Fonds indisponibles.");
-      const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
-      if (!owner) throw new BadRequestException("Ce bien n'a pas de proprietaire : pas de compte maintenance.");
-      const f = await this.db.transaction((tx) => this.funds!.ensureOwnerMaintenanceFund(tx, owner.ownerId, owner.name, orgId));
-      sourceFundId = Number(f.id);
-    } else if (input.sourceAccount !== "treasury" && cost.paidBy === "owner_kept" && this.funds) {
-      const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
-      const f = owner ? await this.funds.findOwnerMaintenanceFund(this.db, owner.ownerId, orgId) : undefined;
-      if (f && f.isActive === 1) sourceFundId = Number(f.id);
-    }
+    const src = await this.resolveMaintenancePaymentSource(cost, input, orgId);
     const receiptUrl = await this.saveReceiptFile(receipt, `domus/maintenance/${orgId}/costs`);
     await this.recordMaintenanceCostPayment(
       {
@@ -8611,7 +8633,7 @@ export class PropertyManagementService implements OnModuleInit {
         projectId: cost.projectId ?? null,
         // Source explicite : le fonds choisi prime ; "treasury" force la tresorerie meme pour un cout syndic.
         paidBy: cost.paidBy ?? null,
-        fundId: input.sourceAccount === "treasury" ? null : (cost.fundId ?? null),
+        fundId: src.treasury ? null : (cost.fundId ?? null),
       },
       {
         amountCents: amountC,
@@ -8619,7 +8641,8 @@ export class PropertyManagementService implements OnModuleInit {
         paidDate: input.paymentDate ?? null,
         notes: input.notes ?? null,
         receiptUrl,
-        sourceFundId,
+        sourceFundId: src.sourceFundId,
+        sourceKind: src.sourceKind,
       },
       orgId,
       userId,

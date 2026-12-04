@@ -7,6 +7,7 @@ import {
   realEstateLeases,
   realEstateMaintenanceCostPayments,
   realEstateMaintenanceCosts,
+  realEstateMaintenanceRequests,
   realEstateOwnerOpeningBalances,
   realEstateOwnerRemittanceProperties,
   realEstateOwnerRemittances,
@@ -192,6 +193,8 @@ export class OwnerRemittanceService {
       )
       .groupBy(costCur);
     for (const r of maintRows) if (r.currencyId != null) slot(Number(r.currencyId)).maint += toCents(r.total);
+    // Historique sans source (NULL) : compte comme debit du compte maintenance (regle par defaut).
+    for (const [cur, cents] of await this.legacyMaintenanceDebits(db, owner.id, orgId)) slot(cur).maint += cents;
 
     const remRows = await db
       .select({ currencyId: realEstateOwnerRemittances.currencyId, total: sql<string>`SUM(${realEstateOwnerRemittances.amount})` })
@@ -237,18 +240,70 @@ export class OwnerRemittanceService {
     return String(owner.displayName || `Proprietaire ${owner.id}`).trim();
   }
 
+  /**
+   * Versements owner_kept SANS source (source_fund_id et source_kind NULL = historique, jamais choisis explicitement
+   * depuis la tresorerie) : debit par defaut du compte maintenance du proprietaire du bien. Centimes par devise.
+   */
+  async legacyMaintenanceDebits(db: Db, ownerId: number, orgId: number): Promise<Map<number, bigint>> {
+    const cur = sql<number>`COALESCE(${realEstateMaintenanceCostPayments.currencyId}, ${realEstateMaintenanceCosts.currencyId})`;
+    const rows = await db
+      .select({ currencyId: cur, total: sql<string>`SUM(${realEstateMaintenanceCostPayments.amount})` })
+      .from(realEstateMaintenanceCostPayments)
+      .innerJoin(
+        realEstateMaintenanceCosts,
+        and(
+          eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId),
+          eq(realEstateMaintenanceCosts.organizationId, orgId),
+          eq(realEstateMaintenanceCosts.paidBy, "owner_kept"),
+          eq(realEstateMaintenanceCosts.isActive, 1),
+        ),
+      )
+      .innerJoin(
+        realEstateMaintenanceRequests,
+        and(eq(realEstateMaintenanceRequests.id, realEstateMaintenanceCosts.ticketId), eq(realEstateMaintenanceRequests.organizationId, orgId)),
+      )
+      .innerJoin(
+        realEstateProperties,
+        and(
+          eq(realEstateProperties.id, realEstateMaintenanceRequests.propertyId),
+          eq(realEstateProperties.organizationId, orgId),
+          eq(realEstateProperties.ownerId, ownerId),
+        ),
+      )
+      .where(
+        and(
+          eq(realEstateMaintenanceCostPayments.organizationId, orgId),
+          eq(realEstateMaintenanceCostPayments.isActive, 1),
+          sql`${realEstateMaintenanceCostPayments.sourceFundId} IS NULL`,
+          sql`${realEstateMaintenanceCostPayments.sourceKind} IS NULL`,
+        ),
+      )
+      .groupBy(cur);
+    const out = new Map<number, bigint>();
+    for (const r of rows) if (r.currencyId != null) out.set(Number(r.currencyId), toCents(r.total));
+    return out;
+  }
+
   /** Compte maintenance : apports (credits) - maintenances payees depuis ce compte (debits), par devise. */
   async getMaintenanceAccount(db: Db, ownerId: number, orgId: number) {
-    if (!this.funds) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
-    const fund = await this.funds.findOwnerMaintenanceFund(db as any, ownerId, orgId);
-    if (!fund) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
-    const totals = await this.funds.currencyTotals(db as any, Number(fund.id), orgId);
+    const fund = this.funds ? await this.funds.findOwnerMaintenanceFund(db as any, ownerId, orgId) : undefined;
+    const fundTotals = fund && this.funds ? await this.funds.currencyTotals(db as any, Number(fund.id), orgId) : [];
+    // Historique sans source : debit du compte (donc solde negatif tant que l apport n est pas saisi).
+    const legacy = await this.legacyMaintenanceDebits(db, ownerId, orgId);
+    const merged = new Map<number, { credit: bigint; debit: bigint }>();
+    for (const t of fundTotals) merged.set(t.currencyId, { credit: t.credit, debit: t.debit });
+    for (const [cur, cents] of legacy) {
+      const m = merged.get(cur) ?? { credit: ZERO, debit: ZERO };
+      merged.set(cur, { credit: m.credit, debit: m.debit + cents });
+    }
+    const totals = [...merged.entries()].map(([currencyId, v]) => ({ currencyId, ...v }));
+    if (!fund && !totals.length) return { fundId: null as number | null, balances: [] as MaintenanceAccountBalance[] };
     const ids = totals.map((t) => t.currencyId);
     const curRows = ids.length
       ? await db.select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol }).from(currencies).where(inArray(currencies.id, ids))
       : [];
     return {
-      fundId: Number(fund.id),
+      fundId: fund ? Number(fund.id) : null,
       balances: totals
         .sort((a, b) => a.currencyId - b.currencyId)
         .map((t) => {

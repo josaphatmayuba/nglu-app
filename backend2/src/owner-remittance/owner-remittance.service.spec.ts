@@ -73,6 +73,8 @@ function setup(overrides: Partial<{ owner: any; remitted: any[] }> = {}) {
   const fake = makeDb(data);
   const ledger = { post: jest.fn().mockResolvedValue({ id: 321 }), reverse: jest.fn().mockResolvedValue({ reversalEntryId: 322 }) };
   const svc = new OwnerRemittanceService(fake.db, ledger as any);
+  // Historique sans source : stub vide par defaut (le faux Database renvoie les memes lignes pour toute requete sur la table).
+  jest.spyOn(svc, "legacyMaintenanceDebits").mockResolvedValue(new Map());
   return { svc, ledger, ...fake };
 }
 
@@ -286,5 +288,37 @@ describe("Compte maintenance du proprietaire", () => {
       fundId: 77, orgId: 1, direction: "credit", sourceType: "owner_deposit", currencyId: 1, amount: 500,
     }));
     expect(out.account.balances[0].balance).toBe("379.95");
+  });
+});
+
+describe("Historique sans source = debit du compte maintenance", () => {
+  it("versements owner_kept sans source (NULL) : solde negatif par devise, sans fonds, reste a remettre inchange", async () => {
+    const { svc } = setup();
+    (svc as any).funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue(undefined),
+      currencyTotals: jest.fn(),
+    };
+    (svc.legacyMaintenanceDebits as jest.Mock).mockResolvedValue(new Map([[1, BigInt(347654)], [2, BigInt(150400000)]]));
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceFundId).toBeNull();
+    expect(res.maintenanceAccount).toEqual([
+      { currencyId: 1, currencyCode: "USD", currencySymbol: "$", deposits: "0.00", paid: "3476.54", balance: "-3476.54" },
+      { currencyId: 2, currencyCode: "CDF", currencySymbol: "FC", deposits: "0.00", paid: "1504000.00", balance: "-1504000.00" },
+    ]);
+    // maintenanceKept = versements du compte (200.05 mock) + historique ; le reste ne les deduit pas.
+    const usd = res.balances.find((b: any) => b.currencyId === 1)!;
+    expect(usd.maintenanceKept).toBe("3676.59");
+    expect(usd.remaining).toBe("800.10");
+  });
+
+  it("apport + historique : le solde = apports - debits du fonds - historique", async () => {
+    const { svc } = setup();
+    (svc as any).funds = {
+      findOwnerMaintenanceFund: jest.fn().mockResolvedValue({ id: 77, isActive: 1 }),
+      currencyTotals: jest.fn().mockResolvedValue([{ currencyId: 1, credit: BigInt(50000), debit: BigInt(1000) }]),
+    };
+    (svc.legacyMaintenanceDebits as jest.Mock).mockResolvedValue(new Map([[1, BigInt(4000)]]));
+    const res = await svc.getBalance(9, 1);
+    expect(res.maintenanceAccount[0]).toMatchObject({ deposits: "500.00", paid: "50.00", balance: "450.00" });
   });
 });

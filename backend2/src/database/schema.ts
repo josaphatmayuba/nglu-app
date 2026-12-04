@@ -1871,6 +1871,8 @@ export const realEstateMaintenanceCostPayments = mysqlTable("real_estate_mainten
   notes: text("notes"),
   // Fonds debite par ce versement (compte maintenance, fonds syndic...) ; NULL = tresorerie classique (migration 0351).
   sourceFundId: bigint("source_fund_id", { mode: "number" }),
+  // fund | treasury ; NULL = historique sans source (owner_kept -> debit du compte maintenance, migration 0352).
+  sourceKind: varchar("source_kind", { length: 20 }),
   ledgerRelatedId: varchar("ledger_related_id", { length: 64 }),
   idempotencyKey: varchar("idempotency_key", { length: 100 }),
   journalEntryId: bigint("journal_entry_id", { mode: "number" }),

@@ -1576,6 +1576,17 @@ export class CreateMaintenanceCostDto {
   @IsNumber()
   currencyId?: number;
 
+  // Compte source du versement fait a la creation (amount > 0) : voir CreateMaintenanceCostPaymentDto.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  sourceFundId?: number;
+
+  @IsOptional()
+  @IsIn(["maintenance", "treasury"])
+  sourceAccount?: "maintenance" | "treasury";
+
   @IsOptional()
   @IsString()
   vendorName?: string;

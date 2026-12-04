@@ -203,6 +203,13 @@ describe("versement de maintenance paid_by=syndic", () => {
     expect(ledger.post).not.toHaveBeenCalled();
   });
 
+  it("marqueur source_kind enregistre : treasury explicite distinguable du NULL historique", async () => {
+    const { svc, inserts } = setup();
+    await svc.recordMaintenanceCostPayment(cost({ paidBy: "owner_kept", fundId: null }), { ...pay, sourceKind: "treasury" }, ORG, 9);
+    expect(inserts[0].vals.sourceKind).toBe("treasury");
+    expect(inserts[0].vals.sourceFundId).toBeNull();
+  });
+
   it("source = tresorerie (fundId neutralise) : aucun mouvement de fonds, sourceFundId NULL", async () => {
     const { svc, inserts, funds } = setup();
     await svc.recordMaintenanceCostPayment(cost({ paidBy: "owner_kept", fundId: null }), pay, ORG, 9);
