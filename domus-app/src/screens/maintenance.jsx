@@ -587,7 +587,6 @@ export function Maintenance() {
                 )}
               </div>
             ))}
-        <div className="ops-track"><span style={{ width: `${Math.min(100, urgentTickets.length * 20)}%` }} /></div>
         <div className="ops-list">
           {urgentTickets.slice(0, 3).map((ticket, index) => (
             <div key={ticket.id}><b>{index + 1}</b><span>{ticket.title}</span></div>
