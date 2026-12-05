@@ -2107,7 +2107,12 @@ button.immo-pay-m:focus-visible { outline:2px solid #4f46e5; outline-offset:2px;
 .budget-badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:999px; background:#f1f5f9; color:#475569; overflow-wrap:anywhere; }
 .budget-warn .budget-badge, .budget-badge.budget-warn { background:#ffedd5; color:#9a3412; }
 .budget-over .budget-badge, .budget-badge.budget-over { background:#fee2e2; color:#b91c1c; }
-.budget-summary-row .budget-badge { margin-left:6px; }
+.budget-summary-row { display:flex; flex-direction:column; gap:4px; padding:8px 0; }
+.budget-summary-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; }
+.budget-summary-label { font-size:13px; font-weight:600; color:var(--ink-700); }
+.budget-summary-values { display:flex; flex-wrap:wrap; gap:2px 14px; font-size:12px; color:var(--ink-500); }
+.budget-summary-values b { font-size:16px; color:var(--ink-900); font-family:'Space Grotesk',sans-serif; overflow-wrap:anywhere; }
+.budget-summary-row .budget-meter { margin-top:2px; }
 
 /* Filtre Libres / Occupes : segments tactiles >= 44 px (mobile) */
 .occupancy-filter button { min-height:44px; }

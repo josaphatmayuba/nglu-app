@@ -245,7 +245,7 @@ export function DateRangeBar() {
         <input
           type="date"
           className="domus-period-date"
-          value={from || todayISO()}
+          value={from || ""}
           max={to || undefined}
           onChange={(e) => setCustomRange(e.target.value, to || e.target.value)}
           aria-label="Date de début"
@@ -254,7 +254,7 @@ export function DateRangeBar() {
         <input
           type="date"
           className="domus-period-date"
-          value={to || todayISO()}
+          value={to || ""}
           min={from || undefined}
           onChange={(e) => setCustomRange(from || e.target.value, e.target.value)}
           aria-label="Date de fin"

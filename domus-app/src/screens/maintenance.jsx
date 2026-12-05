@@ -34,6 +34,7 @@ import { AuthImg } from "../components/AuthImg.jsx";
 import { takeMaintenancePrefill } from "./reservationPrefill.js";
 import { t, tf } from "../i18n.js";
 import { checkStats, convertNotes, detectNotesMode, findDuplicateCost, parseNotes, serializeNotes, toggleNoteLine } from "../costNotes.js";
+import { fmtDateShort } from "../rentBookUtils.js";
 import { convertCents, costOverrunWarning, currencyKey, formatPercent, fromCents, sumBudgetRows, ticketBudgetRows, toCents } from "../budgetOverrun.js";
 
 const VIEWS = [
@@ -110,7 +111,7 @@ const assigneeName = (ticket) =>
   ticket.assignee ||
   null;
 const ticketDate = (ticket) => ticket.scheduledDate || ticket.createdAt || ticket.updatedAt || "";
-const compactDate = (value) => (value ? String(value).slice(0, 10) : "-");
+const compactDate = (value) => (value ? fmtDateShort(value) : "-");
 
 function toId(value) {
   if (value === "" || value === null || value === undefined) return undefined;
@@ -563,18 +564,27 @@ export function Maintenance() {
       {view === "calendar" && <CalendarView tickets={filtered} onOpen={(ticket) => setTicketModal(ticketToForm(ticket, currency.defaultCurrencyId))} />}
 
       <div className="card ops-panel maintenance-summary-card">
-        <div className="panel-title">{t("Priorites")}</div>
+        <div className="panel-title">{t("Priorités")}</div>
         {costTotalsByCurrency.length === 0
           ? <div className="ops-score"><span>{t("Cout estime total")}</span><b>{moneyExact(0, currency.defaultCurrencySymbol)}</b></div>
           : costTotalsByCurrency.map((c) => (
-              <div className="ops-score budget-summary-row" key={c.key}>
-                <span>{tf("Couts {sym}", {sym: c.symbol})}</span>
-                <b>
-                  {moneyExact(c.estimatedCents / 100, c.symbol)} {t("estimé")}
-                  {c.spentCents > 0 ? ` · ${moneyExact(c.spentCents / 100, c.symbol)} ${t("dépensé")}` : ""}
+              <div className="budget-summary-row" key={c.key}>
+                <div className="budget-summary-head">
+                  <span className="budget-summary-label">{tf(t("Coûts {sym}"), {sym: c.symbol})}</span>
                   {c.status === "over" && <span className="budget-badge budget-over">{tf(t("Dépassé de {amount} (+{pct} %)"), { amount: moneyExact(c.diffCents / 100, c.symbol), pct: formatPercent(c.overPercent) })}</span>}
                   {c.status === "warn" && <span className="budget-badge budget-warn">{tf(t("{pct} % du budget"), { pct: formatPercent(c.percent) })}</span>}
-                </b>
+                </div>
+                <div className="budget-summary-values">
+                  <span><b>{moneyExact(c.estimatedCents / 100, c.symbol)}</b> {t("estimé")}</span>
+                  {c.spentCents > 0 && <span><b>{moneyExact(c.spentCents / 100, c.symbol)}</b> {t("dépensé")}</span>}
+                </div>
+                {c.status !== "none" && (
+                  <div className={`budget-meter budget-${c.status}`}>
+                    <div className="budget-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, Math.max(0, c.percent)))} aria-label={tf(t("Budget consommé {sym}"), {sym: c.symbol})}>
+                      <span style={{ width: `${Math.min(100, Math.max(0, c.percent))}%` }} />
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
         <div className="ops-track"><span style={{ width: `${Math.min(100, urgentTickets.length * 20)}%` }} /></div>
@@ -747,7 +757,7 @@ function TicketCard({ ticket, compact = false, busy, menuOpen, costSymbol, onMen
       <BudgetMeter rows={ticket.budget} />
       {next && (
         <button className="immo-btn maintenance-next" disabled={busy} onClick={(e) => { e.stopPropagation(); onAdvance(ticket); }}>
-          {busy ? "..." : tf(t("Passer a {status}"), {status: STATUS_LABEL[next]})}
+          {busy ? "..." : tf(t("Passer à {status}"), {status: STATUS_LABEL[next]})}
         </button>
       )}
     </article>
@@ -847,7 +857,7 @@ function TicketDetailModal({ ticket, costSymbol, onClose, onEdit, onCost }) {
             <p className="maintenance-detail-description">{ticket.description}</p>
           </FormSection>
         )}
-        <FormSection icon={<CircleDollarSign size={14} />} title={t("Couts")}>
+        <FormSection icon={<CircleDollarSign size={14} />} title={t("Coûts")}>
           <div className="info-grid">
             <DetailRow icon={<Wrench size={14} />} label={t("Cout estime")} value={moneyExact(ticket.estimatedCost, sym)} />
             {spent.map((e) => (
@@ -929,7 +939,7 @@ function TableView({ tickets, currencySymbol, costSymbol, onEdit, onDelete, onCo
                 <BudgetMeter rows={ticket.budget} />
               </td>
               <td className="r">
-                <button className="immo-link" onClick={() => onCost(ticket, "view")}>{t("Couts")}</button>
+                <button className="immo-link" onClick={() => onCost(ticket, "view")}>{t("Coûts")}</button>
                 <button className="immo-link" onClick={() => onEdit(ticket)}>{t("Modifier")}</button>
                 <button className="immo-link danger" onClick={() => onDelete(ticket)}>{t("Supprimer")}</button>
               </td>
