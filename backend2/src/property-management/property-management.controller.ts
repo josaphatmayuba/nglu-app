@@ -1555,6 +1555,12 @@ export class PropertyManagementController {
     return this.propertyManagementService.maintenanceCostPaymentSources(costId, orgId);
   }
 
+  @ApiOperation({ summary: "Comptes sources possibles du paye initial d un nouveau cout de maintenance" })
+  @Get("maintenance/:id/payment-sources")
+  maintenanceTicketPaymentSources(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number) {
+    return this.propertyManagementService.maintenanceTicketPaymentSources(id, orgId);
+  }
+
   @ApiOperation({ summary: "Supprime (soft) un versement de cout de maintenance et annule son ecriture" })
   @Permissions("delete-maintenance-cost")
   @Delete("maintenance/costs/payments/:paymentId")

@@ -330,6 +330,7 @@ export const api = {
   updateOwnerRemittanceSettings: (id, b) => patch(`/owners/${id}/remittance-settings`, b),
   ownerMaintenanceDeposit: (id, b) => post(`/owners/${id}/maintenance-deposits`, b),
   maintenanceCostPaymentSources: (costId) => get(`/maintenance/costs/${costId}/payment-sources`),
+  maintenanceTicketPaymentSources: (ticketId) => get(`/maintenance/${ticketId}/payment-sources`),
   ownerOpeningBalances: (id) => get(`/owners/${id}/opening-balances`),
   saveOwnerOpeningBalances: (id, b) => put(`/owners/${id}/opening-balances`, b),
 

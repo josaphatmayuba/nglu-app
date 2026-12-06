@@ -34,6 +34,7 @@ import { AuthImg } from "../components/AuthImg.jsx";
 import { takeMaintenancePrefill } from "./reservationPrefill.js";
 import { t, tf } from "../i18n.js";
 import { checkStats, convertNotes, detectNotesMode, findDuplicateCost, parseNotes, serializeNotes, toggleNoteLine } from "../costNotes.js";
+import { fmtDateShort } from "../rentBookUtils.js";
 import { convertCents, costOverrunWarning, currencyKey, formatPercent, fromCents, sumBudgetRows, ticketBudgetRows, toCents } from "../budgetOverrun.js";
 
 const VIEWS = [
@@ -110,7 +111,7 @@ const assigneeName = (ticket) =>
   ticket.assignee ||
   null;
 const ticketDate = (ticket) => ticket.scheduledDate || ticket.createdAt || ticket.updatedAt || "";
-const compactDate = (value) => (value ? String(value).slice(0, 10) : "-");
+const compactDate = (value) => (value ? fmtDateShort(value) : "-");
 
 function toId(value) {
   if (value === "" || value === null || value === undefined) return undefined;
@@ -436,6 +437,8 @@ export function Maintenance() {
         paymentMethod: form.paymentMethod || "cash",
         paymentDate: form.paymentDate || undefined,
         notes: form.notes?.trim() || undefined,
+        // Compte source explicite du paye initial (sinon le serveur applique son defaut).
+        ...(paid > 0 ? sourceFields(form) : {}),
       };
       const ticketCurId = toId(ticket.currencyId) ?? toId(currency.defaultCurrencyId);
       if (toId(form.currencyId) && ticketCurId && toId(form.currencyId) !== ticketCurId) {
@@ -563,21 +566,29 @@ export function Maintenance() {
       {view === "calendar" && <CalendarView tickets={filtered} onOpen={(ticket) => setTicketModal(ticketToForm(ticket, currency.defaultCurrencyId))} />}
 
       <div className="card ops-panel maintenance-summary-card">
-        <div className="panel-title">{t("Priorites")}</div>
+        <div className="panel-title">{t("Priorités")}</div>
         {costTotalsByCurrency.length === 0
           ? <div className="ops-score"><span>{t("Cout estime total")}</span><b>{moneyExact(0, currency.defaultCurrencySymbol)}</b></div>
           : costTotalsByCurrency.map((c) => (
-              <div className="ops-score budget-summary-row" key={c.key}>
-                <span>{tf("Couts {sym}", {sym: c.symbol})}</span>
-                <b>
-                  {moneyExact(c.estimatedCents / 100, c.symbol)} {t("estimé")}
-                  {c.spentCents > 0 ? ` · ${moneyExact(c.spentCents / 100, c.symbol)} ${t("dépensé")}` : ""}
+              <div className="budget-summary-row" key={c.key}>
+                <div className="budget-summary-head">
+                  <span className="budget-summary-label">{tf(t("Coûts {sym}"), {sym: c.symbol})}</span>
                   {c.status === "over" && <span className="budget-badge budget-over">{tf(t("Dépassé de {amount} (+{pct} %)"), { amount: moneyExact(c.diffCents / 100, c.symbol), pct: formatPercent(c.overPercent) })}</span>}
                   {c.status === "warn" && <span className="budget-badge budget-warn">{tf(t("{pct} % du budget"), { pct: formatPercent(c.percent) })}</span>}
-                </b>
+                </div>
+                <div className="budget-summary-values">
+                  <span><b>{moneyExact(c.estimatedCents / 100, c.symbol)}</b> {t("estimé")}</span>
+                  {c.spentCents > 0 && <span><b>{moneyExact(c.spentCents / 100, c.symbol)}</b> {t("dépensé")}</span>}
+                </div>
+                {c.status !== "none" && (
+                  <div className={`budget-meter budget-${c.status}`}>
+                    <div className="budget-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, Math.max(0, c.percent)))} aria-label={tf(t("Budget consommé {sym}"), {sym: c.symbol})}>
+                      <span style={{ width: `${Math.min(100, Math.max(0, c.percent))}%` }} />
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
-        <div className="ops-track"><span style={{ width: `${Math.min(100, urgentTickets.length * 20)}%` }} /></div>
         <div className="ops-list">
           {urgentTickets.slice(0, 3).map((ticket, index) => (
             <div key={ticket.id}><b>{index + 1}</b><span>{ticket.title}</span></div>
@@ -747,7 +758,7 @@ function TicketCard({ ticket, compact = false, busy, menuOpen, costSymbol, onMen
       <BudgetMeter rows={ticket.budget} />
       {next && (
         <button className="immo-btn maintenance-next" disabled={busy} onClick={(e) => { e.stopPropagation(); onAdvance(ticket); }}>
-          {busy ? "..." : tf(t("Passer a {status}"), {status: STATUS_LABEL[next]})}
+          {busy ? "..." : tf(t("Passer à {status}"), {status: STATUS_LABEL[next]})}
         </button>
       )}
     </article>
@@ -847,7 +858,7 @@ function TicketDetailModal({ ticket, costSymbol, onClose, onEdit, onCost }) {
             <p className="maintenance-detail-description">{ticket.description}</p>
           </FormSection>
         )}
-        <FormSection icon={<CircleDollarSign size={14} />} title={t("Couts")}>
+        <FormSection icon={<CircleDollarSign size={14} />} title={t("Coûts")}>
           <div className="info-grid">
             <DetailRow icon={<Wrench size={14} />} label={t("Cout estime")} value={moneyExact(ticket.estimatedCost, sym)} />
             {spent.map((e) => (
@@ -929,7 +940,7 @@ function TableView({ tickets, currencySymbol, costSymbol, onEdit, onDelete, onCo
                 <BudgetMeter rows={ticket.budget} />
               </td>
               <td className="r">
-                <button className="immo-link" onClick={() => onCost(ticket, "view")}>{t("Couts")}</button>
+                <button className="immo-link" onClick={() => onCost(ticket, "view")}>{t("Coûts")}</button>
                 <button className="immo-link" onClick={() => onEdit(ticket)}>{t("Modifier")}</button>
                 <button className="immo-link danger" onClick={() => onDelete(ticket)}>{t("Supprimer")}</button>
               </td>
@@ -1147,6 +1158,7 @@ function todayLocal() {
 
 function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCurrencySymbol, supplierOptions, busy, error, onClose, onSave, onChanged }) {
   const costsApi = useApi(() => api.maintenanceCosts(ticket.id), [ticket.id]);
+  const sourcesApi = useApi(() => (mode === "view" ? Promise.resolve(null) : api.maintenanceTicketPaymentSources(ticket.id)), [ticket.id, mode]);
   const confirm = useConfirm();
   const [form, setForm] = useState({ ...emptyCost, currencyId: ticket.currencyId || defaultCurrencyId || "" });
   const set = (patch) => setForm((current) => ({ ...current, ...patch }));
@@ -1262,6 +1274,14 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
   // Devise choisie differente de celle du ticket : montant d'origine + taux (1 devise du ticket = taux devises d'origine).
   const isConv = Boolean(form.currencyId) && Boolean(ticketCurId) && String(form.currencyId) !== ticketCurId;
   const formSym = isConv ? ticketSym : (formCurrency?.symbol || formCurrency?.label || defaultCurrencySymbol);
+  // Compte source du paye initial : defaut = compte maintenance du proprietaire s'il couvre le paye
+  // dans la devise du ticket, sinon la caisse. Modifiable ; seul le compte choisi est debite.
+  const paidCentsNow = toCents(paidValue);
+  const sourceOptions = Array.isArray(sourcesApi.data?.options) ? sourcesApi.data.options : [];
+  const maintOpt = sourceOptions.find((o) => o.key === "maintenance");
+  const maintBal = maintOpt?.balances?.find((b) => String(b.currencyId) === ticketCurId);
+  const autoSourceKey = maintOpt && maintBal && paidCentsNow > 0 && toCents(maintBal.balance) >= paidCentsNow ? "maintenance" : "treasury:cash";
+  const effectiveSourceKey = form.sourceTouched && form.sourceKey ? form.sourceKey : autoSourceKey;
   const setConv = (patch) => setForm((current) => {
     const next = { ...current, ...patch };
     const nextIsConv = Boolean(next.currencyId) && Boolean(ticketCurId) && String(next.currencyId) !== ticketCurId;
@@ -1494,6 +1514,17 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
                 <MoneyField label={t("Montant prévu")} value={form.plannedAmount} currencyId={form.currencyId} currencyOptions={currencyOptions} onAmountChange={(plannedAmount) => set({ plannedAmount })} onCurrencyChange={(currencyId) => setConv({ currencyId, exchangeRateDate: form.exchangeRateDate || todayLocal() })} />
               )}
               <DomusPropertyField label={tf(t("Payé maintenant ({sym})"), { sym: formSym })} type="number" value={paidValue} onChange={(amount) => set({ amount, paidTouched: true })} helper={t("0 = rien n'est encore payé : rien ne sort de la caisse")} />
+              {paidCentsNow > 0 && sourceOptions.length > 0 && (
+                <label className="domus-property-field" style={{ gridColumn: "1 / -1" }}>
+                  <span>{t("Compte source")}</span>
+                  <select value={effectiveSourceKey} style={{ minHeight: 44 }} onChange={(e) => set({ sourceKey: e.target.value, sourceTouched: true, ...(e.target.value.startsWith("treasury:") ? { paymentMethod: e.target.value.slice(9) } : {}) })}>
+                    {sourceOptions.map((o) => (
+                      <option key={o.key} value={o.key}>{o.label}{sourceBalancesText(o) ? ` (${sourceBalancesText(o)})` : ""}</option>
+                    ))}
+                  </select>
+                  <small className="muted">{t("Seul le compte choisi est débité.")}</small>
+                </label>
+              )}
             </div>
             <DomusPropertyField label={t("Description")} value={form.description} onChange={(description) => set({ description })} required />
             {duplicate && (
@@ -1514,7 +1545,7 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
       {mode === "view" ? (
         <div className="modal-actions"><button type="button" className="btn" onClick={onClose}>{t("Fermer")}</button></div>
       ) : (
-        <ModalActions busy={busy} disabled={!form.description || !form.plannedAmount} onClose={onClose} onSave={() => onSave(ticket, form)} />
+        <ModalActions busy={busy} disabled={!form.description || !form.plannedAmount} onClose={onClose} onSave={() => onSave(ticket, { ...form, sourceKey: effectiveSourceKey })} />
       )}
     </Modal>
   );
