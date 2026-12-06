@@ -1515,7 +1515,7 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
               )}
               <DomusPropertyField label={tf(t("Payé maintenant ({sym})"), { sym: formSym })} type="number" value={paidValue} onChange={(amount) => set({ amount, paidTouched: true })} helper={t("0 = rien n'est encore payé : rien ne sort de la caisse")} />
               {paidCentsNow > 0 && sourceOptions.length > 0 && (
-                <label className="domus-property-field">
+                <label className="domus-property-field" style={{ gridColumn: "1 / -1" }}>
                   <span>{t("Compte source")}</span>
                   <select value={effectiveSourceKey} style={{ minHeight: 44 }} onChange={(e) => set({ sourceKey: e.target.value, sourceTouched: true, ...(e.target.value.startsWith("treasury:") ? { paymentMethod: e.target.value.slice(9) } : {}) })}>
                     {sourceOptions.map((o) => (
