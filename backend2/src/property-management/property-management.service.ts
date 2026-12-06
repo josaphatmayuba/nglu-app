@@ -8539,8 +8539,19 @@ export class PropertyManagementService implements OnModuleInit {
    */
   async maintenanceCostPaymentSources(costId: number, orgId: number) {
     const cost = await this.findActiveMaintenanceCost(costId, orgId);
+    const defaultFor = (hasOwner: boolean) => cost.paidBy === "syndic" && cost.fundId ? `fund:${cost.fundId}` : hasOwner && cost.paidBy === "owner_kept" ? "maintenance" : "treasury:cash";
+    return this.maintenancePaymentSourceOptions(Number(cost.ticketId), orgId, defaultFor);
+  }
+
+  /** Comptes sources du paye initial d un NOUVEAU cout (aucun cout encore) ; le front choisit le defaut selon les soldes. */
+  async maintenanceTicketPaymentSources(ticketId: number, orgId: number) {
+    await this.findMaintenance(ticketId, orgId);
+    return this.maintenancePaymentSourceOptions(ticketId, orgId, () => "treasury:cash");
+  }
+
+  private async maintenancePaymentSourceOptions(ticketId: number, orgId: number, defaultFor: (hasOwner: boolean) => string) {
     if (!this.funds) return { defaultKey: "treasury:cash", options: [] as any[] };
-    const owner = await this.maintenanceOwnerOfTicket(Number(cost.ticketId), orgId);
+    const owner = await this.maintenanceOwnerOfTicket(ticketId, orgId);
     const existing = owner ? await this.funds.findOwnerMaintenanceFund(this.db, owner.ownerId, orgId) : undefined;
     const options: any[] = [];
     const balancesOf = async (fundId: number) => {
@@ -8567,8 +8578,7 @@ export class PropertyManagementService implements OnModuleInit {
     options.push({ key: "treasury:cash", type: "treasury", method: "cash", label: "Caisse (espèces)" });
     options.push({ key: "treasury:bank", type: "treasury", method: "bank", label: "Banque" });
     options.push({ key: "treasury:mobile_money", type: "treasury", method: "mobile_money", label: "Mobile money" });
-    const defaultKey = cost.paidBy === "syndic" && cost.fundId ? `fund:${cost.fundId}` : owner && cost.paidBy === "owner_kept" ? "maintenance" : "treasury:cash";
-    return { defaultKey, options };
+    return { defaultKey: defaultFor(!!owner), options };
   }
 
   /**
