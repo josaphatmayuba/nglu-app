@@ -75,6 +75,7 @@ export const api = {
   // ── Échange de devise (modèle bancaire : vrais montants + taux réel) ──
   exchanges: () => jsonFetch("/ledger/exchanges"),
   exchange: (id) => jsonFetch(`/ledger/exchanges/${id}`),
+  exchangeClearing: () => jsonFetch("/ledger/exchange-clearing"),
   createExchange: (body) => jsonFetch("/ledger/exchanges", { method: "POST", body: JSON.stringify(body) }),
   reverseExchange: (id, reason) => jsonFetch(`/ledger/exchanges/${id}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }),
 

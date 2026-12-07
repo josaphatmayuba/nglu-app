@@ -30,6 +30,7 @@ import type {
   UpdateFundDto,
 } from "./dto/fund.dto";
 import { fromCents, toCents } from "./fund-money";
+import { fundMovementParticulars } from "./fund-movement-label";
 
 export type FundDb = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -49,6 +50,11 @@ export interface RecordMovementInput {
   propertyId?: number | null;
   paymentMethod?: string | null;
   note?: string | null;
+  /**
+   * Libelle metier de l ecriture (optionnel), ex. "Achat compresseur pour reparation climatiseur".
+   * Repli : note nettoyee, puis libelle par defaut du type (cf. fundMovementParticulars).
+   */
+  label?: string | null;
   userId?: number | null;
   /**
    * Origine NON caisse de l argent verse au fonds (credit seulement) : lignes ajoutees a la MEME ecriture
@@ -664,6 +670,16 @@ export class FundsService {
     const { treasuryId, counterpartId } = await this.ensureFundAccounts(tx, fund);
     const isMaint = fund.type === "maintenance";
     const amountStr = fromCents(cents);
+    // Nom du bien pour le libelle metier de l ecriture (lecture seule, org verifiee plus haut).
+    let propertyName: string | null = null;
+    if (input.propertyId != null) {
+      const [pn] = await tx
+        .select({ name: realEstateProperties.name })
+        .from(realEstateProperties)
+        .where(and(eq(realEstateProperties.id, input.propertyId), eq(realEstateProperties.organizationId, orgId)))
+        .limit(1);
+      propertyName = pn?.name ?? null;
+    }
 
     const [ins] = await tx.insert(realEstateFundMovements).values({
       organizationId: orgId,
@@ -687,7 +703,15 @@ export class FundsService {
       {
         date: input.movementDate.slice(0, 10),
         reference: `FUND-${fund.id}-${movementId}`,
-        particulars: `Fonds ${fund.name} - ${input.sourceType} (${input.direction})${input.note ? ` : ${input.note}` : ""}`.slice(0, 250),
+        particulars: fundMovementParticulars({
+          fundType: fund.type,
+          fundName: fund.name,
+          propertyName,
+          sourceType: input.sourceType,
+          direction: input.direction,
+          note: input.note,
+          label: input.label,
+        }),
         sourceModule: FUND_SOURCE_MODULE,
         relatedId: String(fund.id),
         currencyId: input.currencyId,

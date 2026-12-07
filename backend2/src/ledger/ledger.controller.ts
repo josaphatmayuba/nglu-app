@@ -353,6 +353,14 @@ export class LedgerController {
     return this.exchange.findAll(orgId, limit ? Number(limit) : 50, offset ? Number(offset) : 0);
   }
 
+  @ApiOperation({ summary: "Compte de passage des changes : changes rapproches + solde valorise (lecture seule)" })
+  @ApiOkResponse({ description: "Synthese du compte de change" })
+  @Permissions("readAll-transaction")
+  @Get("exchange-clearing")
+  exchangeClearing(@CurrentOrg() orgId: number) {
+    return this.exchange.clearingSummary(orgId);
+  }
+
   @ApiOperation({ summary: "Detail d'un echange de devise" })
   @ApiOkResponse({ description: "Echange" })
   @ApiParam({ name: "id", type: Number })

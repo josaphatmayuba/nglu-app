@@ -8508,6 +8508,8 @@ export class PropertyManagementService implements OnModuleInit {
           paymentMethod: pay.paymentMethod,
           // Nature conservee sur le mouvement (aucune charge Maintenance au resultat de l org).
           note: `[maintenance/${cost.type}] ${cost.description}${cost.vendorName ? ` - ${cost.vendorName}` : ""}`,
+          // Libelle metier de l ecriture : "Maintenance <bien> – <libelle du cout>".
+          label: cost.description,
           userId: userId ?? null,
         });
       }
@@ -9093,6 +9095,8 @@ export class PropertyManagementService implements OnModuleInit {
         paymentMethod: input.paymentMethod ?? "cash",
         // Nature de la depense conservee sur le mouvement (aucune charge au resultat de l org).
         note: `[${input.category}] ${input.description}${input.vendorName ? ` - ${input.vendorName}` : ""}`,
+        // Libelle metier de l ecriture : "Syndic <bien> – <description>".
+        label: input.description,
         userId: userId ?? null,
       });
     }
