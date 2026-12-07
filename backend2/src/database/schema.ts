@@ -3299,6 +3299,8 @@ export const batiproProjects = mysqlTable("batipro_projects", {
   // Chantier affiche dans Domus comme bien "en construction" (migration 0320).
   domusVisible: tinyint("domus_visible").default(0).notNull(),
   domusPropertyId: bigint("domus_property_id", { mode: "number" }),
+  // Compte reserve du chantier : sous-compte Asset "Caisse chantier ..." (migration 0353), cree a la demande.
+  fundAccountId: bigint("fund_account_id", { mode: "number" }),
   manager: varchar("manager", { length: 255 }),
   status: varchar("status", { length: 40 }).default("Planifie").notNull(),
   progress: int("progress").default(0).notNull(),

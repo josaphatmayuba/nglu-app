@@ -118,6 +118,22 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
             <div className={Number(funds.available) < 0 ? "sov-neg" : "sov-ok"}><small>Il reste en caisse</small><strong>{fmtMoney(funds.available, currency)}</strong></div>
           </div>
         ) : <p className="sov-muted" style={{ margin: 0 }}>Aucun fonds enregistré pour ce chantier.</p>}
+        {!hideCash && funds?.account?.has_account && (
+          <div className="sov-account" aria-label="Compte du chantier">
+            <div className="sov-line">
+              <span className="sov-muted">Solde du compte chantier</span>
+              <strong>{(funds.account.balances || []).length
+                ? funds.account.balances.map((b, i) => <span key={i} className={Number(b.balance) < 0 ? "sov-neg" : undefined} style={{ marginLeft: i ? 8 : 0 }}>{fmtMoney(b.balance, b.currency_code || currency, 2)}</span>)
+                : fmtMoney(0, currency, 2)}</strong>
+            </div>
+            <div className="sov-line">
+              <span className="sov-muted">Avancé par la Caisse</span>
+              <strong>{(funds.account.advanced_by_caisse || []).filter((a) => Number(a.amount) !== 0).length
+                ? funds.account.advanced_by_caisse.filter((a) => Number(a.amount) !== 0).map((a, i) => <span key={i} style={{ marginLeft: i ? 8 : 0 }}>{fmtMoney(a.amount, a.currency_code || currency, 2)}</span>)
+                : fmtMoney(0, currency, 2)}</strong>
+            </div>
+          </div>
+        )}
         {!hideCash && (
           <div className="sov-line" style={{ marginTop: 10 }}>
             <span className="sov-muted">Reste à payer (honoraires)</span>

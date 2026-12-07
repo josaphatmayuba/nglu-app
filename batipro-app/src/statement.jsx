@@ -174,6 +174,22 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
         </div>
       )}
 
+      {data?.account?.has_account && !hideBalance && (
+        <div className="stmt-totals" aria-label="Compte du chantier">
+          <div className="card stmt-kpi"><span className="muted">Solde du compte chantier</span><strong>{(data.account.balances || []).length ? data.account.balances.map((b) => amt(b.balance, b.currency_code || cur)).join(" + ") : amt(0, cur)}</strong></div>
+          <div className="card stmt-kpi"><span className="muted">Avancé par la Caisse</span><strong>{(data.account.advanced_by_caisse || []).filter((a) => Number(a.amount) !== 0).map((a) => amt(a.amount, a.currency_code || cur)).join(" + ") || amt(0, cur)}</strong></div>
+        </div>
+      )}
+      {data?.account?.has_account && !hideBalance && (data.account.advanced_lines || []).length > 0 && (
+        <details className="card" style={{ padding: 12, marginBottom: 12 }}>
+          <summary>Avancé par la Caisse — détail</summary>
+          <table className="bp card-table"><thead><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr></thead>
+            <tbody>{data.account.advanced_lines.map((l, i) => (
+              <tr key={i}><td data-label="Date" style={{ whiteSpace: "nowrap" }}>{fmtDate(l.date)}</td><td data-label="Libellé">{l.label}</td><td data-label="Montant" style={{ textAlign: "right" }}>{amt(l.amount, l.currency_code || cur)}</td></tr>
+            ))}</tbody>
+          </table>
+        </details>
+      )}
       <div className="card table-card">
         <table className="bp card-table" aria-busy={loading}>
           <thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th>{!hideBalance && <th>Entrée</th>}<th>Sortie</th>{!hideBalance && <th>Solde</th>}</tr></thead>
