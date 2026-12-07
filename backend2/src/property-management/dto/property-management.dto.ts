@@ -864,6 +864,11 @@ export class ReclassifyDepositRetentionDto {
 }
 
 export class CreateMaintenanceDto {
+  // Poste par defaut des couts du ticket (liste fixe, migration 0354).
+  @IsOptional()
+  @IsString()
+  defaultWorkCategory?: string | null;
+
   @ApiProperty({ example: 1 })
   @Type(() => Number)
   @IsInt()
@@ -1541,6 +1546,11 @@ export class SignContractDto {
 }
 
 export class CreateMaintenanceCostDto {
+  // Poste de travaux (liste fixe, migration 0354) ; absent = poste par defaut du ticket.
+  @IsOptional()
+  @IsString()
+  workCategory?: string | null;
+
   @IsIn(["service", "labour", "materiel", "transport"])
   type: "service" | "labour" | "materiel" | "transport";
 
@@ -1672,6 +1682,11 @@ export class CreateMaintenanceCostPaymentDto {
 }
 
 export class UpdateMaintenanceCostDto {
+  // Poste de travaux ; "" ou null = non classe.
+  @IsOptional()
+  @IsString()
+  workCategory?: string | null;
+
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

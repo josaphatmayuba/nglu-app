@@ -480,6 +480,15 @@ export const api = {
   // part sans projet ni montant, que BatiPro renseigne en l affectant.
   registerBatiproSubcontractor: (b) =>
     jsonFetch("/batipro/subcontractors", { method: "POST", body: b, base: API_ROOT }),
+  maintenanceSpendByCategory: ({ from, to, propertyId, fundId } = {}) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    if (propertyId) q.set("propertyId", propertyId);
+    if (fundId) q.set("fundId", fundId);
+    const qs = q.toString();
+    return get(`/maintenance/spend-by-category${qs ? `?${qs}` : ""}`);
+  },
   maintenanceCosts: (id) => get(`/maintenance/${id}/costs`),
   addMaintenanceCost: (id, b) => post(`/maintenance/${id}/costs`, b),
   deleteMaintenanceCost: (id) => del(`/maintenance/costs/${id}`),

@@ -115,6 +115,7 @@ import {
   MORTGAGE_AMOUNT_TOLERANCE,
 } from "./dto/property-management.dto";
 import { leaseAccessibleBy } from "./lease-access";
+import { aggregateSpendByCategory, normalizeWorkCategory } from "./maintenance-work-category";
 import { ObjectStorageService } from "./object-storage.service";
 import { LeaseAllocationService, type ExplicitAllocation } from "./lease-allocation.service";
 import { buildRentBookExtras } from "./rent-book-extras";
@@ -6826,6 +6827,7 @@ export class PropertyManagementService implements OnModuleInit {
       currencyId: input.currencyId ?? null,
       assigneeId,
       description: input.description ?? null,
+      defaultWorkCategory: this.checkWorkCategory(input.defaultWorkCategory) ?? null,
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
@@ -6860,6 +6862,95 @@ export class PropertyManagementService implements OnModuleInit {
     return created;
   }
 
+  // Poste de travaux : cle de la liste fixe, ou null (vide) ; toute autre valeur = 400.
+  private checkWorkCategory(v: unknown): string | null | undefined {
+    const n = normalizeWorkCategory(v);
+    if (n === undefined && v !== undefined) throw new BadRequestException("Poste de travaux inconnu.");
+    return n;
+  }
+
+  /**
+   * Depenses de maintenance par devise > bien > poste (base = versements actifs).
+   * Filtres : from/to (date de versement), propertyId, fundId (compte source). Toujours scope par organisation.
+   */
+  async maintenanceSpendByCategory(
+    orgId: number,
+    f: { from?: string; to?: string; propertyId?: number; fundId?: number },
+  ) {
+    const P = realEstateMaintenanceCostPayments;
+    const C = realEstateMaintenanceCosts;
+    const T = realEstateMaintenanceRequests;
+    const conds: any[] = [
+      eq(P.organizationId, orgId),
+      eq(P.isActive, 1),
+      eq(C.organizationId, orgId),
+      eq(T.organizationId, orgId),
+    ];
+    if (f.from) conds.push(gte(P.paidDate, f.from));
+    if (f.to) conds.push(lte(P.paidDate, f.to));
+    if (f.propertyId) conds.push(eq(T.propertyId, f.propertyId));
+    if (f.fundId) conds.push(or(eq(P.sourceFundId, f.fundId), and(isNull(P.sourceFundId), eq(C.fundId, f.fundId))));
+    const fundAlias = alias(realEstatePropertyFunds, "spend_fund");
+    const rows = await this.db
+      .select({
+        paymentId: P.id,
+        propertyId: T.propertyId,
+        propertyName: realEstateProperties.name,
+        currencyId: P.currencyId,
+        currencyCode: currencies.currencyCode,
+        currencySymbol: currencies.currencySymbol,
+        workCategory: C.workCategory,
+        date: P.paidDate,
+        ticketId: T.id,
+        ticketTitle: T.title,
+        description: C.description,
+        type: C.type,
+        amount: P.amount,
+        sourceFundId: P.sourceFundId,
+        sourceKind: P.sourceKind,
+        paidBy: C.paidBy,
+        fundName: fundAlias.name,
+        fundType: fundAlias.type,
+      })
+      .from(P)
+      .innerJoin(C, eq(C.id, P.costId))
+      .innerJoin(T, eq(T.id, C.ticketId))
+      .leftJoin(realEstateProperties, eq(realEstateProperties.id, T.propertyId))
+      .leftJoin(currencies, eq(currencies.id, P.currencyId))
+      .leftJoin(fundAlias, eq(fundAlias.id, P.sourceFundId))
+      .where(and(...conds))
+      .orderBy(asc(P.paidDate), asc(P.id));
+    const mapped = rows.map((r: any) => ({
+      paymentId: Number(r.paymentId),
+      propertyId: Number(r.propertyId),
+      propertyName: r.propertyName ?? `Bien ${r.propertyId}`,
+      currencyId: r.currencyId == null ? null : Number(r.currencyId),
+      currencyCode: r.currencyCode ?? null,
+      currencySymbol: r.currencySymbol ?? null,
+      workCategory: r.workCategory ?? null,
+      date: r.date ? String(r.date).slice(0, 10) : null,
+      ticketId: Number(r.ticketId),
+      ticketTitle: r.ticketTitle,
+      description: r.description,
+      type: r.type,
+      amount: String(r.amount),
+      sourceLabel: r.fundName
+        ? (r.fundType === "maintenance" ? "Compte maintenance" : r.fundName)
+        : r.sourceKind === "treasury" ? "Caisse / banque"
+        : r.paidBy === "owner_kept" ? "Compte maintenance" : "Caisse / banque",
+    }));
+    const funds = await this.db
+      .select({ id: realEstatePropertyFunds.id, name: realEstatePropertyFunds.name, type: realEstatePropertyFunds.type })
+      .from(realEstatePropertyFunds)
+      .where(eq(realEstatePropertyFunds.organizationId, orgId))
+      .orderBy(asc(realEstatePropertyFunds.name));
+    return {
+      funds: funds.map((x: any) => ({ id: Number(x.id), name: x.name, type: x.type })),
+      filters: { from: f.from ?? null, to: f.to ?? null, propertyId: f.propertyId ?? null, fundId: f.fundId ?? null },
+      currencies: aggregateSpendByCategory(mapped),
+    };
+  }
+
   async updateMaintenance(id: number, input: UpdateMaintenanceDto, orgId: number) {
     await this.ensureOrgOwned(realEstateMaintenanceRequests, id, orgId, "Maintenance request not found.");
     const previousStatus = input.status !== undefined ? (await this.findMaintenance(id, orgId)).status : undefined;
@@ -6875,6 +6966,7 @@ export class PropertyManagementService implements OnModuleInit {
         ...this.pick(input, ["propertyId", "unitId", "title", "priority", "status", "description", "currencyId", "assigneeId"]),
         ...(input.scheduledDate !== undefined ? { scheduledDate: this.date(input.scheduledDate) } : {}),
         ...(input.estimatedCost !== undefined ? { estimatedCost: this.money(input.estimatedCost) } : {}),
+        ...(input.defaultWorkCategory !== undefined ? { defaultWorkCategory: this.checkWorkCategory(input.defaultWorkCategory) ?? null } : {}),
         updatedAt: sql`CURRENT_TIMESTAMP`,
       })
       .where(and(eq(realEstateMaintenanceRequests.id, id), eq(realEstateMaintenanceRequests.organizationId, orgId)));
@@ -8255,12 +8347,15 @@ export class PropertyManagementService implements OnModuleInit {
 
     // Projet analytique du chantier (pour ventiler la depense au grand livre).
     const [ticket] = await this.db
-      .select({ projectId: realEstateMaintenanceRequests.projectId, currencyId: realEstateMaintenanceRequests.currencyId })
+      .select({ projectId: realEstateMaintenanceRequests.projectId, currencyId: realEstateMaintenanceRequests.currencyId, defaultWorkCategory: realEstateMaintenanceRequests.defaultWorkCategory })
       .from(realEstateMaintenanceRequests)
       .where(eq(realEstateMaintenanceRequests.id, ticketId))
       .limit(1);
     const projectId = ticket?.projectId ?? null;
     if (fx) await this.validateCostFxCurrency(fx.originalCurrencyId, input.currencyId ?? ticket?.currencyId ?? null);
+    // Poste : explicite, sinon poste par defaut du ticket.
+    const explicitCategory = this.checkWorkCategory(input.workCategory);
+    const workCategory = explicitCategory !== undefined ? explicitCategory : (ticket?.defaultWorkCategory ?? null);
 
     const receiptUrl = (await this.saveReceiptFile(receipt, `domus/maintenance/${orgId}/costs`)) ?? input.receiptUrl ?? null;
 
@@ -8281,6 +8376,7 @@ export class PropertyManagementService implements OnModuleInit {
       notes: input.notes ?? null,
       receiptUrl,
       projectId,
+      workCategory,
       ...(input.paidBy ? { paidBy: input.paidBy } : {}),
       ...(input.fundId ? { fundId: input.fundId } : {}),
       ...(fx ?? {}),
@@ -8672,11 +8768,13 @@ export class PropertyManagementService implements OnModuleInit {
       originalCurrencyId?: number;
       exchangeRate?: number;
       exchangeRateDate?: string;
+      workCategory?: string | null;
     },
     orgId: number,
   ) {
     const cost = await this.findActiveMaintenanceCost(costId, orgId);
     const set: Record<string, unknown> = {};
+    if (input.workCategory !== undefined) set.workCategory = this.checkWorkCategory(input.workCategory) ?? null;
     if (input.plannedAmount !== undefined && input.plannedAmount !== null) {
       const plannedC = PropertyManagementService.toCents(input.plannedAmount);
       if (!(plannedC > 0)) throw new BadRequestException("Le montant prevu doit etre superieur a zero.");

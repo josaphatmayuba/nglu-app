@@ -11,6 +11,7 @@ import { Metric, MetricsGrid, ImmoToolbar } from "./ui.jsx";
 import { Modal, FormSection, DomusPropertyField, ModalActions } from "./biens.jsx";
 import { useConfirm, usePrompt, useToast } from "../components/Dialog.jsx";
 import { fmtDateShort } from "../rentBookUtils.js";
+import { MaintenanceSpend } from "./maintenanceSpend.jsx";
 
 const METHODS = [["cash", "Espèces"], ["bank", "Banque"], ["mobile_money", "Mobile money"]];
 const AMOUNT_RE = /^\d{1,13}([.,]\d{1,2})?$/;
@@ -138,6 +139,9 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
                 <button type="button" className="immo-btn" style={{ minHeight: 44 }} onClick={() => setSub("deposit")}>
                   <Plus size={16} /> {t("Apport maintenance")}
                 </button>
+                <button type="button" className="immo-btn" style={{ minHeight: 44 }} onClick={() => setSub("spend")}>
+                  <Wallet size={16} /> {t("Dépenses par poste")}
+                </button>
                 <button type="button" className="immo-btn" style={{ minHeight: 44 }} onClick={() => setSub("settings")}>
                   <Settings2 size={16} /> {t("Réglages")}
                 </button>
@@ -186,6 +190,14 @@ export function OwnerAccountModal({ owner, properties = [], onClose, onChanged }
       {sub === "remit" && (
         <RemitModal owner={owner} balances={balances} properties={properties} onClose={() => setSub(null)}
           onDone={async () => { setSub(null); await afterChange(); }} />
+      )}
+      {sub === "spend" && (
+        <Modal title={t("Dépenses par poste")} icon={<Wallet size={20} />} onClose={() => setSub(null)}>
+          <div style={{ padding: "0 16px 16px" }}>
+            <MaintenanceSpend fundId={data?.balance?.maintenanceFundId || ""} />
+          </div>
+          <div className="modal-actions"><button className="btn" style={{ minHeight: 44 }} onClick={() => setSub(null)}>{t("Fermer")}</button></div>
+        </Modal>
       )}
       {sub === "deposit" && (
         <DepositModal owner={owner} onClose={() => setSub(null)}
