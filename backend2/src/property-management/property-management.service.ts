@@ -6886,8 +6886,10 @@ export class PropertyManagementService implements OnModuleInit {
       eq(C.organizationId, orgId),
       eq(T.organizationId, orgId),
     ];
-    if (f.from) conds.push(gte(P.paidDate, f.from));
-    if (f.to) conds.push(lte(P.paidDate, f.to));
+    // Paiement sans date (paymentDate omis) : on retombe sur sa date de saisie, sinon il disparait des que l'on filtre par periode.
+    const effDate = sql<string>`coalesce(${P.paidDate}, date(${P.createdAt}))`;
+    if (f.from) conds.push(sql`${effDate} >= ${f.from}`);
+    if (f.to) conds.push(sql`${effDate} <= ${f.to}`);
     if (f.propertyId) conds.push(eq(T.propertyId, f.propertyId));
     if (f.fundId) conds.push(or(eq(P.sourceFundId, f.fundId), and(isNull(P.sourceFundId), eq(C.fundId, f.fundId))));
     const fundAlias = alias(realEstatePropertyFunds, "spend_fund");
@@ -6900,7 +6902,7 @@ export class PropertyManagementService implements OnModuleInit {
         currencyCode: currencies.currencyCode,
         currencySymbol: currencies.currencySymbol,
         workCategory: C.workCategory,
-        date: P.paidDate,
+        date: effDate,
         ticketId: T.id,
         ticketTitle: T.title,
         description: C.description,
@@ -6919,7 +6921,7 @@ export class PropertyManagementService implements OnModuleInit {
       .leftJoin(currencies, eq(currencies.id, P.currencyId))
       .leftJoin(fundAlias, eq(fundAlias.id, P.sourceFundId))
       .where(and(...conds))
-      .orderBy(asc(P.paidDate), asc(P.id));
+      .orderBy(asc(effDate), asc(P.id));
     const mapped = rows.map((r: any) => ({
       paymentId: Number(r.paymentId),
       propertyId: Number(r.propertyId),
