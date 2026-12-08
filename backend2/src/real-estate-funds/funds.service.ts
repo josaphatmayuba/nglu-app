@@ -15,6 +15,13 @@ import {
   realEstateFundProperties,
   realEstateProperties,
   realEstatePropertyFunds,
+  realEstatePropertyExpenses,
+  realEstateMaintenanceCosts,
+  realEstateMaintenanceCostPayments,
+  realEstateRentPayments,
+  realEstateLeases,
+  realEstateUnits,
+  suppliers,
   permissions,
   rolePermissions,
   roles,
@@ -30,7 +37,7 @@ import type {
   UpdateFundDto,
 } from "./dto/fund.dto";
 import { fromCents, toCents } from "./fund-money";
-import { fundMovementParticulars } from "./fund-movement-label";
+import { cleanFundNote, fundMovementParticulars } from "./fund-movement-label";
 
 export type FundDb = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -555,7 +562,7 @@ export class FundsService {
   }
 
   async movements(fundId: number, q: FundMovementsQueryDto, orgId: number) {
-    await this.getFund(fundId, orgId);
+    const fund = await this.getFund(fundId, orgId);
     const page = q.page ?? 1;
     const limit = q.limit ?? 50;
     const where = and(
@@ -574,7 +581,133 @@ export class FundsService {
       .limit(limit)
       .offset((page - 1) * limit);
     const [tot] = await this.db.select({ total: sql<number>`COUNT(*)` }).from(realEstateFundMovements).where(where);
-    return { data, total: Number(tot?.total ?? 0), page, limit };
+    return { data: await this.enrichMovements(data, orgId, fund), total: Number(tot?.total ?? 0), page, limit };
+  }
+
+  /**
+   * Lecture seule : ajoute a chaque mouvement un libelle metier (sans code technique), le bien,
+   * qui l a saisi / annule et l origine (depense, versement maintenance, paiement de loyer).
+   * Aucun montant de loyer n est expose (la liste est aussi lue par le gestionnaire syndic).
+   */
+  private async enrichMovements(rows: any[], orgId: number, fundRow: { type?: string | null; name?: string | null }) {
+    if (!rows.length) return rows;
+    const ids = (type: string) => [...new Set(rows.filter((r) => r.sourceType === type && r.sourceId != null).map((r) => Number(r.sourceId)))];
+    const nameOf = (u: any) => [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.username || null;
+
+    const userIds = [...new Set(rows.flatMap((r) => [r.createdBy, r.voidedBy]).filter((v) => v != null).map(Number))];
+    const userRows = userIds.length
+      ? await this.db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username }).from(users).where(inArray(users.id, userIds))
+      : [];
+    const userMap = new Map(userRows.map((u: any) => [Number(u.id), nameOf(u)]));
+
+    const propIds = [...new Set(rows.map((r) => r.propertyId).filter((v) => v != null).map(Number))];
+    const propRows = propIds.length
+      ? await this.db.select({ id: realEstateProperties.id, name: realEstateProperties.name }).from(realEstateProperties).where(inArray(realEstateProperties.id, propIds))
+      : [];
+    const propMap = new Map(propRows.map((p: any) => [Number(p.id), p.name as string]));
+
+    const expIds = ids("property_expense");
+    const expRows = expIds.length
+      ? await this.db
+          .select({
+            id: realEstatePropertyExpenses.id,
+            description: realEstatePropertyExpenses.description,
+            category: realEstatePropertyExpenses.category,
+            expenseDate: realEstatePropertyExpenses.expenseDate,
+            vendorName: realEstatePropertyExpenses.vendorName,
+            supplierName: suppliers.name,
+            receiptUrl: realEstatePropertyExpenses.receiptUrl,
+            notes: realEstatePropertyExpenses.notes,
+            propertyId: realEstatePropertyExpenses.propertyId,
+          })
+          .from(realEstatePropertyExpenses)
+          .leftJoin(suppliers, eq(suppliers.id, realEstatePropertyExpenses.supplierId))
+          .where(and(inArray(realEstatePropertyExpenses.id, expIds), eq(realEstatePropertyExpenses.organizationId, orgId)))
+      : [];
+    const expMap = new Map(expRows.map((e: any) => [Number(e.id), e]));
+
+    const mpIds = ids("maintenance_payment");
+    const mpRows = mpIds.length
+      ? await this.db
+          .select({
+            id: realEstateMaintenanceCostPayments.id,
+            ticketId: realEstateMaintenanceCostPayments.ticketId,
+            receiptUrl: realEstateMaintenanceCostPayments.receiptUrl,
+            description: realEstateMaintenanceCosts.description,
+            vendorName: realEstateMaintenanceCosts.vendorName,
+          })
+          .from(realEstateMaintenanceCostPayments)
+          .leftJoin(realEstateMaintenanceCosts, eq(realEstateMaintenanceCosts.id, realEstateMaintenanceCostPayments.costId))
+          .where(and(inArray(realEstateMaintenanceCostPayments.id, mpIds), eq(realEstateMaintenanceCostPayments.organizationId, orgId)))
+      : [];
+    const mpMap = new Map(mpRows.map((m: any) => [Number(m.id), m]));
+
+    const rentIds = ids("tenant_syndic");
+    const rentRows = rentIds.length
+      ? await this.db
+          .select({
+            id: realEstateRentPayments.id,
+            paymentDate: realEstateRentPayments.paymentDate,
+            leaseId: realEstateRentPayments.leaseId,
+            unitName: realEstateUnits.name,
+            firstName: users.firstName,
+            lastName: users.lastName,
+            username: users.username,
+          })
+          .from(realEstateRentPayments)
+          .leftJoin(realEstateLeases, eq(realEstateLeases.id, realEstateRentPayments.leaseId))
+          .leftJoin(realEstateUnits, eq(realEstateUnits.id, realEstateLeases.unitId))
+          .leftJoin(users, eq(users.id, realEstateLeases.tenantId))
+          .where(and(inArray(realEstateRentPayments.id, rentIds), eq(realEstateRentPayments.organizationId, orgId)))
+      : [];
+    const rentMap = new Map(rentRows.map((r: any) => [Number(r.id), r]));
+
+    return rows.map((r) => {
+      const sid = r.sourceId != null ? Number(r.sourceId) : null;
+      const propertyName = r.propertyId != null ? propMap.get(Number(r.propertyId)) ?? null : null;
+      let origin: Record<string, unknown> | null = null;
+      let label: string | null = null;
+      if (r.sourceType === "property_expense" && sid != null) {
+        const e: any = expMap.get(sid);
+        if (e) {
+          label = e.description;
+          origin = {
+            kind: "property_expense", id: sid, description: e.description, category: e.category, date: e.expenseDate,
+            vendor: e.supplierName || e.vendorName || null, receiptUrl: e.receiptUrl || null, notes: e.notes || null,
+            propertyName: propMap.get(Number(e.propertyId)) ?? propertyName,
+          };
+        }
+      } else if (r.sourceType === "maintenance_payment" && sid != null) {
+        const m: any = mpMap.get(sid);
+        if (m) {
+          label = m.description;
+          origin = { kind: "maintenance_payment", id: sid, ticketId: Number(m.ticketId), description: m.description, vendor: m.vendorName || null, receiptUrl: m.receiptUrl || null, propertyName };
+        }
+      } else if (r.sourceType === "tenant_syndic" && sid != null) {
+        const p: any = rentMap.get(sid);
+        if (p) origin = { kind: "rent_payment", id: sid, date: p.paymentDate, tenantName: nameOf(p), unitName: p.unitName ?? null, propertyName };
+      } else if (sid != null) {
+        origin = { kind: r.sourceType, id: sid, propertyName };
+      }
+      const displayLabel = fundMovementParticulars({
+        fundType: fundRow?.type,
+        fundName: fundRow?.name ?? "",
+        propertyName,
+        sourceType: r.sourceType,
+        direction: r.direction,
+        note: r.note,
+        label,
+      });
+      return {
+        ...r,
+        displayLabel,
+        cleanNote: cleanFundNote(r.note),
+        propertyName,
+        createdByName: r.createdBy != null ? userMap.get(Number(r.createdBy)) ?? null : null,
+        voidedByName: r.voidedBy != null ? userMap.get(Number(r.voidedBy)) ?? null : null,
+        origin,
+      };
+    });
   }
 
   // -------------------------------------------------------------- mouvements
