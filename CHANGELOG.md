@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(comptabilite): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.7).**
 - **fix(batipro): fenetres - boutons d action imbriques aussi fixes, Echap fonctionne meme dans un champ date (v3.298.6).**
 - **fix(batipro): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.5).** `.modal-card` sticky head/actions + dvh, `modal-a11y.js` (focus, Echap, aria-labelledby).
 - **fix(domus): montants jamais arrondis + date de paiement exacte (v3.298.4).** `money()` affiche toujours 2 decimales (plus de « $ 1500 », plus d abreviation M), separateur de milliers en espace insecable ; la date d un paiement ne recule plus d un jour selon le fuseau (carnet de loyer, panneau du mois paye).
