@@ -699,7 +699,7 @@ function TenantPayCard({ card, index, onPay, onConfirm, onReceipt, onGenerateMis
                   return (
                     <div className="immo-pay-panel">
                       <strong>{fmtMonthYear(d)} · {t("payé")}</strong>
-                      {pp && <div className="immo-pay-row"><span>{t("Paiement")}</span><strong>{money(pp.amount, pp.currencySymbol || cur)}{pp.paymentDate ? ` · ${new Date(pp.paymentDate).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</strong></div>}
+                      {pp && <div className="immo-pay-row"><span>{t("Paiement")}</span><strong>{money(pp.amount, pp.currencySymbol || cur)}{pp.paymentDate ? ` · ${new Date(`${String(pp.paymentDate).slice(0, 10)}T12:00:00`).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</strong></div>}
                       {pp?.method && <div className="immo-pay-row"><span>{t("Moyen de paiement")}</span><strong>{paymentMethodLabel(pp.method)}</strong></div>}
                       {pp?.proofUrl ? (
                         <button type="button" className="immo-btn primary" onClick={() => setProofOpen(pp)}>

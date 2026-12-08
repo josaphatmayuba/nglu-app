@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(domus): montants jamais arrondis + date de paiement exacte (v3.298.4).** `money()` affiche toujours 2 decimales (plus de « $ 1500 », plus d abreviation M), separateur de milliers en espace insecable ; la date d un paiement ne recule plus d un jour selon le fuseau (carnet de loyer, panneau du mois paye).
 - **feat(domus): Syndic > Mouvements - chaque ligne est cliquable et ouvre un détail (v3.298.3).** Date, nature, montant exact + devise, libellé métier complet (plus de « [recon-...] » ni de note tronquée), statut/annulation, saisi par, origine (dépense Domus n° X avec fournisseur et justificatif, versement maintenance, paiement de loyer sans montant). `GET /syndic/funds/:id/movements` renvoie en plus `displayLabel`, `origin`, `createdByName` (lecture seule).
 - **fix(domus): fenetres (Confirmer le paiement, etc.) plus hautes que l ecran : le contenu defile, en-tete et boutons restent visibles (v3.298.2).** `.immo-modal` limite a la hauteur de l ecran, `.immo-modal-body` defile.
 - **fix(domus): Depenses par poste - un versement sans date n est plus exclu quand on filtre par periode (v3.298.1).** `maintenanceSpendByCategory` filtre et trie sur `coalesce(paid_date, date(created_at))`.
