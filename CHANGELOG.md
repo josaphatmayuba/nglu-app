@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(hr): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.8).**
 - **fix(comptabilite): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.7).**
 - **fix(batipro): fenetres - boutons d action imbriques aussi fixes, Echap fonctionne meme dans un champ date (v3.298.6).**
 - **fix(batipro): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.5).** `.modal-card` sticky head/actions + dvh, `modal-a11y.js` (focus, Echap, aria-labelledby).
