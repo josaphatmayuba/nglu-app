@@ -44,11 +44,11 @@ if (typeof document !== "undefined" && !window.__modalA11y) {
   window.__modalA11y = true;
   new MutationObserver(sync).observe(document.body, { childList: true, subtree: true });
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape") return;
     const top = open[open.length - 1];
     if (!top || !top.el.isConnected) return;
     const btn = closeButton(top.el);
     if (btn) { e.preventDefault(); btn.click(); }
-  });
+  }, true);
   sync();
 }
