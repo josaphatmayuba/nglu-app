@@ -930,7 +930,7 @@ function MedicineFormModal({ lang, kind, defaultSpecies, medicine, onClose, onSa
   const title = isEdit ? titleEdit : titleNew;
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 520, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 520, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 4 }}>{title}</h3>
         <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 16 }}>
           {lang === "fr" ? "Coche les espèces concernées. Aucune coche = produit large spectre (visible pour toutes)." : "Check applicable species. None = broad-spectrum (visible to all)."}
@@ -1129,7 +1129,7 @@ function DiseaseViewModal({ lang, disease, onClose, onEdit }) {
   );
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 560, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 560, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, marginBottom: 16 }}>
           <div>
             <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20 }}>{lang === "fr" ? (d.nameFr || d.name_fr) : (d.nameEn || d.name_en || d.nameFr || d.name_fr)}</h3>
@@ -1243,7 +1243,7 @@ function DiseaseFormModal({ lang, defaultSpecies, disease, onClose, onSaved }) {
   const inputStyle = { width: "100%", marginTop: 4 };
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 560, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 560, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 16 }}>{title}</h3>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -4734,7 +4734,7 @@ function FarmosStaffModal({ lang, onClose, onSaved }) {
   };
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 520, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 520, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 4 }}>
           {lang === "fr" ? "Nouvel employé" : "New employee"}
         </h3>
@@ -4945,7 +4945,7 @@ function TaskCreateModal({ lang, staff, onClose, onSaved }) {
 
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 12, width: "min(520px,100%)", maxHeight: "90vh", overflow: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 12, width: "min(520px,100%)", maxHeight: "90dvh", overflow: "auto", padding: 20 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
           <h3 style={{ margin: 0, fontSize: 16 }}>{fr ? "Nouvelle tâche" : "New task"}</h3>
           <button className="btn btn-sm btn-ghost" onClick={onClose}><Icon name="x" size={14} color="var(--ink-700)"/></button>
@@ -5288,7 +5288,7 @@ function StaffEditModal({ lang, staff, onClose, onSaved }) {
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 4 }}>{lang === "fr" ? "Employé" : "Employee"}</h3>
         <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 16 }}>{staff.email || `#${staff.id}`} · {staff.department || "—"}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -6873,7 +6873,7 @@ const BldgInteriorPlan = ({ building, animals = [], lang, onClose, initialBoxId 
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(20,16,12,0.55)", backdropFilter: "blur(3px)" }}
       onClick={onClose}>
-      <div style={{ background: "var(--paper)", borderRadius: 16, boxShadow: "0 8px 48px rgba(0,0,0,0.25)", maxWidth: 720, width: "96vw", maxHeight: "92vh", overflow: "auto", display: "flex", flexDirection: "column" }}
+      <div style={{ background: "var(--paper)", borderRadius: 16, boxShadow: "0 8px 48px rgba(0,0,0,0.25)", maxWidth: 720, width: "96vw", maxHeight: "92dvh", overflow: "auto", display: "flex", flexDirection: "column" }}
         onClick={e => e.stopPropagation()}>
 
         {/* Header */}
@@ -7403,7 +7403,7 @@ const BldgInteriorPlan = ({ building, animals = [], lang, onClose, initialBoxId 
         const toggleAdd = (id) => setAddPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
         return (
           <div onClick={() => setAddBoxId(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", zIndex: 1001, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-            <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 14, width: "min(460px,100%)", maxHeight: "90vh", overflowY: "auto", padding: 18, display: "grid", gap: 12 }}>
+            <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 14, width: "min(460px,100%)", maxHeight: "90dvh", overflowY: "auto", padding: 18, display: "grid", gap: 12 }}>
               <div style={{ fontWeight: 700, fontSize: 16, color: "var(--ink-950)" }}>{L(`Ajouter au box ${box.name}`, `Add to box ${box.name}`)}</div>
               {free != null && <div style={{ fontSize: 12.5, color: "var(--fg-2)" }}>{L(`Il reste ${free} place(s) dans ce box.`, `${free} place(s) left in this box.`)}</div>}
               {lotsAvailable.length > 0 && (
@@ -7491,7 +7491,7 @@ const DeclareBoxDiseaseModal = ({ lang, species, animals = [], busy, onCancel, o
 
   return (
     <div onClick={onCancel} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 14, width: "min(440px,100%)", maxHeight: "90vh", overflowY: "auto", padding: 18 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--paper)", borderRadius: 14, width: "min(440px,100%)", maxHeight: "90dvh", overflowY: "auto", padding: 18 }}>
         <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 12, color: "var(--ink-950)" }}>{L("Déclarer une maladie sur le box", "Declare a disease on the box")}</div>
 
         <label style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{L("Maladie", "Disease")}</label>
@@ -8183,7 +8183,7 @@ const BuildingViewer = ({ building, lang, stats, onEdit, onClose, onViewInterior
     : null;
   return (
     <div onClick={embedded ? undefined : onClose} style={embedded ? undefined : { position: "fixed", inset: 0, background: "rgba(20,16,10,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }}>
-      <div onClick={(e) => e.stopPropagation()} className={embedded ? undefined : "card"} style={embedded ? { display: "flex", flexDirection: "column", gap: 16 } : { width: "min(560px, 100%)", maxHeight: "90vh", overflow: "auto", display: "flex", flexDirection: "column", gap: 16, padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} className={embedded ? undefined : "card"} style={embedded ? { display: "flex", flexDirection: "column", gap: 16 } : { width: "min(560px, 100%)", maxHeight: "90dvh", overflow: "auto", display: "flex", flexDirection: "column", gap: 16, padding: 20 }}>
         {/* Header (masqué dans l'onglet Infos : l'en-tête du bâtiment est déjà affiché) */}
         {!embedded && <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
           <div style={{ width: 42, height: 42, borderRadius: 10, background: meta.border, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>

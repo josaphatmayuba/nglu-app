@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(farmos): fenetres plus hautes que l ecran mobile - hauteur max en dvh (v3.298.10).**
 - **fix(domus): fenetres - boutons d action toujours visibles, dvh, fermer 44px, Echap et focus rendu pour toutes les modales (v3.298.9).** `modalA11y.js` + CSS `.modal-card`.
 - **fix(hr): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.8).**
 - **fix(comptabilite): fenetres - en-tete et boutons toujours visibles, feuille du bas sur mobile, Echap, focus rendu (v3.298.7).**
