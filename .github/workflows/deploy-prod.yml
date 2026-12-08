@@ -85,6 +85,10 @@ jobs:
       # read it"). Les autres jobs gardent le checkout shallow par defaut.
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
+      # Sur workflow_dispatch il n'y a pas de "before" : on resout HEAD~1 en SHA
+      # (paths-filter refuse 'HEAD~1' comme refspec).
+      - id: prev
+        run: echo "sha=$(git rev-parse HEAD~1)" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -97,7 +101,7 @@ jobs:
           # `git fetch` interne de l'action (fatal: invalid refspec) -> on donne le
           # vrai SHA d'avant-push fourni par GitHub. Sur workflow_dispatch (pas de
           # "before"), retombe sur HEAD~1.
-          base: ${{ github.event.before || 'HEAD~1' }}
+          base: ${{ github.event.before || steps.prev.outputs.sha }}
           filters: |
             backend2:
               - 'backend2/**'
