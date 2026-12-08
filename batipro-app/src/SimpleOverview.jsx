@@ -85,7 +85,7 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
   const feeRemaining = feeList.reduce((t, f) => t + Number(f.remaining || 0), 0);
   // Paye au-dela du du (avance a deduire des prochains honoraires) : jamais masque par un 0.
   const feeOverpaid = feeList.reduce((t, f) => t + Number(f.overpaid ?? Math.max(Number(f.paid || 0) - Number(f.due || 0), 0)), 0);
-  const feeLabel = feeOverpaid > 0 ? "Payé en trop (honoraires)" : "Reste à payer (honoraires)";
+  const feeBalanceLabel = feeOverpaid > 0 ? "Payé en trop (honoraires)" : "Reste à payer (honoraires)";
   const feeValue = feeOverpaid > 0 ? feeOverpaid : feeRemaining;
   const hasMoney = funds && (funds.received != null || funds.available != null);
 
@@ -113,7 +113,7 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
           <div className="sov-money">
             <div><small>Dépensé</small><strong>{fmtMoney(nature?.total ?? 0, currency)}</strong></div>
             <div><small>Honoraires payés</small><strong>{fmtMoney(feePaid, currency)}</strong></div>
-            <div className="sov-ok"><small>{feeLabel}</small><strong className={feeOverpaid > 0 ? "sov-over" : undefined}>{feeList.length ? fmtMoney(feeValue, currency, 2) : "—"}</strong></div>
+            <div className="sov-ok"><small>{feeBalanceLabel}</small><strong className={feeOverpaid > 0 ? "sov-over" : undefined}>{feeList.length ? fmtMoney(feeValue, currency, 2) : "—"}</strong></div>
           </div>
         ) : hasMoney ? (
           <div className="sov-money">
@@ -140,7 +140,7 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
         )}
         {!hideCash && (
           <div className="sov-line" style={{ marginTop: 10 }}>
-            <span className="sov-muted">{feeLabel}</span>
+            <span className="sov-muted">{feeBalanceLabel}</span>
             <strong className={feeOverpaid > 0 ? "sov-over" : "sov-due"}>{feeList.length ? fmtMoney(feeValue, currency, 2) : "Non configuré"}</strong>
           </div>
         )}
