@@ -5748,7 +5748,7 @@ function DocFxNote({ converted, unconverted, budgetCur, onFix }) {
 // Règlement d'un document (bon de commande / facture) — montant toujours dans
 // la devise du document (le backend ne convertit pas), affichée en lecture seule.
 function PaymentModal({ projectId, balance, currencyCode, currencyId, projectCurrencyId, projectCurrencyCode, onClose, onConfirm }) {
-  const [amount, setAmount] = React.useState(balance);
+  const [amount, setAmount] = React.useState(Number.isFinite(Number(balance)) ? Number(Number(balance).toFixed(2)) : balance);
   // Compte source : par défaut le compte chantier si son solde dans la devise du paiement couvre le montant, sinon la Caisse.
   const [sources, setSources] = React.useState(null);
   const [sourceKey, setSourceKey] = React.useState("");

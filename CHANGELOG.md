@@ -10,6 +10,7 @@ This project follows:
 
 ## [Unreleased]
 - **feat(batipro): releve - apports annules masques par defaut (v3.298.15).** La paire apport + annulation (solde inchange) n apparait plus ; case « Voir les apports annules (n) » pour les afficher (`show_cancelled=1`, releve interne et lien proprietaire ; `cancelled_funds_hidden` dans la reponse).
+- **fix(batipro): fenetre Regler - montant par defaut sans artefact flottant (v3.298.18).** Le solde dû pre-rempli affichait 13.450000000000001 ; arrondi au centime a l initialisation.
 - **fix(batipro): apercu chantier plante (v3.298.16).** « TypeError: U is not a function » sur tout projet avec honoraires : la constante locale `feeLabel` masquait la fonction `feeLabel(f)` ; renommee `feeBalanceLabel`.
 - **fix(batipro): honoraires payes en trop affiches (v3.298.14).** Le reste a payer etait plafonne a 0 : quand l ingenieur a recu plus que son % des materiaux, l apercu et le releve affichent « Paye en trop (honoraires) » (`overpaid` / `fees_overpaid`).
 - **chore(deps): dompurify 3.5.1 (hr-app, frontend) + vitest 4.1.12 (frontend) (v3.298.13).** Corrige les avis GHSA-hrxw-jjj6-2g2j / GHSA-qm7q-q8h9-jg8q (dompurify) et GHSA-82fw / GHSA-qxg6 (vitest) qui bloquaient le deploy dev HR et CRM.
