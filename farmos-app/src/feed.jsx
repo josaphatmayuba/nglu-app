@@ -178,7 +178,7 @@ function NewFeedReferenceModal({ lang, currencyMeta, defaultSpecies, onClose, on
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 16 }}>{lang === "fr" ? "Nouvel aliment" : "New feed item"}</h3>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <label style={{ fontSize: 12, color: "var(--fg-2)" }}>{lang === "fr" ? "Nom" : "Name"}
@@ -262,7 +262,7 @@ function ReceiveLotModal({ lang, medicine, currencyMeta, onClose, onSaved }) {
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 480, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20, marginBottom: 4 }}>{lang === "fr" ? "Réception de lot" : "Receive lot"}</h3>
         <div style={{ fontSize: 12, color: "var(--fg-3)", marginBottom: 16 }}>{medicine?.name}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -348,7 +348,7 @@ function LotsDrawer({ lang, medicine, onClose, onChanged }) {
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={onClose}>
-      <div className="card" style={{ width: 620, maxWidth: "100%", maxHeight: "92vh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+      <div className="card" style={{ width: 620, maxWidth: "100%", maxHeight: "92dvh", overflow: "auto", padding: 20 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 10, flexWrap: "wrap" }}>
           <h3 style={{ fontFamily: "var(--font-display)", fontSize: 20 }}>{lang === "fr" ? "Lots" : "Lots"} — {medicine.name}</h3>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => setReceiveOpen(true)}>

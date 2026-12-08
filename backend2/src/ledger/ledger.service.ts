@@ -27,6 +27,13 @@ import type { Database } from "../database/types";
 
 export type LedgerSide = "DEBIT" | "CREDIT";
 
+/** source_module des ecritures d'echange de devise (ExchangeService). */
+export const EXCHANGE_SOURCE_MODULE = "currency_exchange";
+/** Description posee par ExchangeService sur la ligne du compte de change. */
+export const EXCHANGE_CLEARING_LINE_LABEL = "Compte de change";
+/** Nom(s) canonique(s) du compte de passage des changes (plan comptable / migration 0131). */
+export const EXCHANGE_CLEARING_ACCOUNT_NAMES = ["Currency Exchange Clearing"] as const;
+
 export interface LedgerLineInput {
   accountId: number;
   side: LedgerSide;
@@ -503,6 +510,31 @@ export class LedgerService {
   }
 
   /**
+   * Comptes de change (compte de passage des echanges de devise) de l'org.
+   * Identifies sans id en dur : (1) sous-comptes portant une ligne "Compte de change"
+   * posee par ExchangeService (source_module=currency_exchange), (2) sous-compte
+   * canonique du plan comptable "Currency Exchange Clearing". Lecture seule.
+   */
+  async exchangeClearingAccountIds(orgId: number): Promise<Set<number>> {
+    const used = await this.db
+      .selectDistinct({ id: journalEntryLines.accountId })
+      .from(journalEntryLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+      .where(
+        and(
+          eq(journalEntryLines.organizationId, orgId),
+          eq(journalEntries.sourceModule, EXCHANGE_SOURCE_MODULE),
+          eq(journalEntryLines.description, EXCHANGE_CLEARING_LINE_LABEL),
+        ),
+      );
+    const named = await this.db
+      .select({ id: subAccounts.id })
+      .from(subAccounts)
+      .where(and(eq(subAccounts.organizationId, orgId), inArray(subAccounts.name, [...EXCHANGE_CLEARING_ACCOUNT_NAMES])));
+    return new Set<number>([...used, ...named].map((r) => Number(r.id)));
+  }
+
+  /**
    * Soldes par sous-compte calcules depuis le grand livre moderne (journal_entry_lines).
    * Equivalent moderne de accounts.subAccountBalances() (table plate) — sert de base
    * a la bascule des rapports (Phase 4). balance = somme(debit) - somme(credit).
@@ -530,6 +562,9 @@ export class LedgerService {
       .where(and(eq(journalEntryLines.organizationId, orgId), ...this.dateRangeConditions(range)))
       .groupBy(subAccounts.id, journalEntries.currencyId)
       .orderBy(desc(subAccounts.id));
+    // Additif : signale le compte de passage des changes (son solde par devise n'est
+    // PAS de l'argent disponible ; le front le regroupe et l'exclut des soldes).
+    const clearingIds = await this.exchangeClearingAccountIds(orgId);
 
     return rows
       // Exclut la ligne "sans devise" generee par le leftJoin pour un compte sans ecriture.
@@ -548,6 +583,7 @@ export class LedgerService {
           totalDebit,
           totalCredit,
           balance: Math.round((totalDebit - totalCredit) * 100) / 100,
+          isExchangeClearing: clearingIds.has(Number(row.id)),
         };
       });
   }
@@ -649,8 +685,13 @@ export class LedgerService {
    */
   async balanceSheet(orgId: number, range?: LedgerDateRange) {
     const items = await this.subAccountBalances(orgId, range);
+    // Compte de passage des changes : sorti de l'Actif (ce n'est pas un avoir dans
+    // la devise affichee) et expose a part. Le controle balanced l'inclut toujours.
+    const exchangeClearing = items
+      .filter((i) => i.isExchangeClearing && i.balance !== 0)
+      .map((i) => ({ id: i.id, account: i.account, subAccount: i.subAccount, ...this.currencyOf(i), amount: this.round2(i.balance) }));
     const assets = items
-      .filter((i) => i.accountType === "Asset" && i.balance !== 0)
+      .filter((i) => i.accountType === "Asset" && !i.isExchangeClearing && i.balance !== 0)
       .map((i) => ({ id: i.id, account: i.account, subAccount: i.subAccount, ...this.currencyOf(i), amount: this.round2(i.balance) }));
     const liabilities = items
       .filter((i) => i.accountType === "Liability" && i.balance !== 0)
@@ -662,7 +703,9 @@ export class LedgerService {
     const assetsByCurrency = this.amountByCurrency(assets);
     const liabilitiesByCurrency = this.amountByCurrency(liabilities);
     const equityByCurrency = this.amountByCurrency(equity);
+    const exchangeClearingByCurrency = this.amountByCurrency(exchangeClearing);
     const totalAssets = this.round2(assets.reduce((t, i) => t + i.amount, 0));
+    const totalExchangeClearing = this.round2(exchangeClearing.reduce((t, i) => t + i.amount, 0));
     const totalLiabilities = this.round2(liabilities.reduce((t, i) => t + i.amount, 0));
     const equityBase = this.round2(equity.reduce((t, i) => t + i.amount, 0));
     // Resultat de l'exercice (produits - charges), rattache aux capitaux propres.
@@ -681,7 +724,9 @@ export class LedgerService {
       assetsByCurrency,
       liabilitiesByCurrency,
       equityByCurrency,
-      balanced: totalAssets === totalLiabilitiesAndEquity,
+      exchangeClearing,
+      exchangeClearingByCurrency,
+      balanced: this.round2(totalAssets + totalExchangeClearing) === totalLiabilitiesAndEquity,
     };
   }
 

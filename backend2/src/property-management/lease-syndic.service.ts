@@ -346,6 +346,8 @@ export class LeaseSyndicService {
       propertyId: Number(input.lease.propertyId),
       paymentMethod: input.method ?? null,
       note: (input.note ?? `Syndic bail ${input.lease.id} (${months})`).slice(0, 500),
+      // Libelle metier de l ecriture (sans numero de bail) : "Syndic <bien> – Part syndic <mois>".
+      label: input.note ?? (months ? `Part syndic ${months}` : null),
       userId: input.userId ?? null,
       fundingLines: input.fundingLines ?? null,
     });

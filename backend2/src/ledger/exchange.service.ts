@@ -5,11 +5,12 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
-import { currencies, currencyExchanges } from "../database/schema";
+import { currencies, currencyExchanges, journalEntries, journalEntryLines, subAccounts } from "../database/schema";
 import type { Database } from "../database/types";
-import { LedgerService } from "./ledger.service";
+import { EXCHANGE_SOURCE_MODULE, LedgerService } from "./ledger.service";
+import { centsToString, decimalToCents } from "./treasury.service";
 
 export interface CreateExchangeInput {
   date?: Date | string;
@@ -238,6 +239,142 @@ export class ExchangeService {
       .orderBy(desc(currencyExchanges.date), desc(currencyExchanges.id))
       .limit(limit)
       .offset(offset);
+  }
+
+  /**
+   * Compte de passage des changes, lu "valorise" (lecture seule, aucune ecriture modifiee).
+   * Les soldes etant par devise, le compte de change affiche p.ex. +1 820 000 CDF et
+   * -808,89 USD : ce n'est PAS de l'argent restant. Chaque change est rapproche de ses
+   * deux ecritures (from_entry_id / to_entry_id) et la jambe source est valorisee a la
+   * contre-valeur REELLE du change (to_amount) : solde valorise = somme(jambe source
+   * passee ? to_amount : 0) - somme(jambe cible passee ? to_amount : 0), par devise
+   * recue. Aucun taux recalcule, aucune conversion arrondie : 0,00 quand chaque change
+   * est complet. Les lignes hors change sur ce compte sont signalees a part.
+   */
+  async clearingSummary(orgId: number) {
+    const ids = [...(await this.ledger.exchangeClearingAccountIds(orgId))];
+    const accountRows = ids.length
+      ? await this.db
+          .select({ id: subAccounts.id, name: subAccounts.name })
+          .from(subAccounts)
+          .where(and(eq(subAccounts.organizationId, orgId), inArray(subAccounts.id, ids)))
+      : [];
+    const curRows = await this.db
+      .select({ id: currencies.id, code: currencies.currencyCode, symbol: currencies.currencySymbol })
+      .from(currencies);
+    const cur = new Map(curRows.map((c) => [Number(c.id), { code: c.code ?? null, symbol: c.symbol ?? null }]));
+    const curOf = (id: number | null) => (id == null ? { code: null, symbol: null } : cur.get(Number(id)) ?? { code: null, symbol: null });
+
+    const rows = await this.db
+      .select({
+        id: currencyExchanges.id,
+        date: currencyExchanges.date,
+        reference: currencyExchanges.reference,
+        note: currencyExchanges.note,
+        fromCurrencyId: currencyExchanges.fromCurrencyId,
+        fromAmount: currencyExchanges.fromAmount,
+        toCurrencyId: currencyExchanges.toCurrencyId,
+        toAmount: currencyExchanges.toAmount,
+        rate: currencyExchanges.rate,
+        status: currencyExchanges.status,
+        fromEntryId: currencyExchanges.fromEntryId,
+        toEntryId: currencyExchanges.toEntryId,
+      })
+      .from(currencyExchanges)
+      .where(eq(currencyExchanges.organizationId, orgId))
+      .orderBy(desc(currencyExchanges.date), desc(currencyExchanges.id));
+
+    const entryIds = rows.flatMap((r) => [r.fromEntryId, r.toEntryId]).filter((v): v is number => v != null);
+    const entryRows = entryIds.length
+      ? await this.db
+          .select({ id: journalEntries.id, status: journalEntries.status })
+          .from(journalEntries)
+          .where(and(eq(journalEntries.organizationId, orgId), inArray(journalEntries.id, entryIds)))
+      : [];
+    const entryStatus = new Map(entryRows.map((e) => [Number(e.id), String(e.status)]));
+    const legPosted = (exStatus: string, entryId: number | null) =>
+      exStatus !== "reversed" && entryId != null && entryStatus.has(Number(entryId)) && entryStatus.get(Number(entryId)) !== "reversed";
+
+    const valued = new Map<number, bigint>();
+    const exchanges = rows.map((r) => {
+      const fromPosted = legPosted(String(r.status), r.fromEntryId);
+      const toPosted = legPosted(String(r.status), r.toEntryId);
+      const toCents = decimalToCents(r.toAmount);
+      const v = (fromPosted ? toCents : 0n) - (toPosted ? toCents : 0n);
+      const k = Number(r.toCurrencyId);
+      valued.set(k, (valued.get(k) ?? 0n) + v);
+      const fc = curOf(r.fromCurrencyId);
+      const tc = curOf(r.toCurrencyId);
+      return {
+        id: r.id,
+        date: r.date,
+        reference: r.reference,
+        note: r.note,
+        status: r.status,
+        fromAmount: String(r.fromAmount),
+        fromCurrencyId: r.fromCurrencyId,
+        fromCurrencyCode: fc.code,
+        fromCurrencySymbol: fc.symbol,
+        toAmount: String(r.toAmount),
+        toCurrencyId: r.toCurrencyId,
+        toCurrencyCode: tc.code,
+        toCurrencySymbol: tc.symbol,
+        rate: String(r.rate),
+        fromEntryId: r.fromEntryId,
+        toEntryId: r.toEntryId,
+        fromLegPosted: fromPosted,
+        toLegPosted: toPosted,
+        complete: r.status === "reversed" || (fromPosted && toPosted),
+        valuedBalance: centsToString(v),
+      };
+    });
+
+    // Position brute par devise sur le(s) compte(s) de change, et part hors change.
+    const raw = ids.length
+      ? await this.db
+          .select({
+            currencyId: journalEntries.currencyId,
+            sourceModule: journalEntries.sourceModule,
+            debit: sql<string>`coalesce(sum(case when ${journalEntryLines.side} = 'DEBIT' then ${journalEntryLines.amount} else 0 end), 0)`,
+            credit: sql<string>`coalesce(sum(case when ${journalEntryLines.side} = 'CREDIT' then ${journalEntryLines.amount} else 0 end), 0)`,
+          })
+          .from(journalEntryLines)
+          .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+          .where(and(eq(journalEntryLines.organizationId, orgId), inArray(journalEntryLines.accountId, ids)))
+          .groupBy(journalEntries.currencyId, journalEntries.sourceModule)
+      : [];
+    const byCur = (pick: (r: (typeof raw)[number]) => boolean) => {
+      const m = new Map<string, bigint>();
+      for (const r of raw.filter(pick)) {
+        const k = String(r.currencyId ?? "null");
+        m.set(k, (m.get(k) ?? 0n) + decimalToCents(r.debit) - decimalToCents(r.credit));
+      }
+      return [...m.entries()]
+        .filter(([, c]) => c !== 0n)
+        .map(([k, c]) => {
+          const id = k === "null" ? null : Number(k);
+          const cc = curOf(id);
+          return { currencyId: id, currencyCode: cc.code, currencySymbol: cc.symbol, balance: centsToString(c) };
+        });
+    };
+    const unlinkedByCurrency = byCur((r) => r.sourceModule !== EXCHANGE_SOURCE_MODULE);
+
+    const valuedBalances = [...valued.entries()].map(([id, c]) => {
+      const cc = curOf(id);
+      return { currencyId: id, currencyCode: cc.code, currencySymbol: cc.symbol, balance: centsToString(c) };
+    });
+    return {
+      label: "Compte de passage des changes",
+      accounts: accountRows.map((a) => ({ id: Number(a.id), name: a.name })),
+      exchanges,
+      /** Solde valorise par devise recue (contre-valeur reelle) : 0.00 si tous les changes sont complets. */
+      valuedBalances,
+      /** Position brute par devise (informative, ce n'est pas de l'argent disponible). */
+      rawByCurrency: byCur(() => true),
+      /** Ecritures sur ce compte ne provenant pas d'un change : a regulariser si non vide. */
+      unlinkedByCurrency,
+      balanced: valuedBalances.every((v) => decimalToCents(v.balance) === 0n) && unlinkedByCurrency.length === 0,
+    };
   }
 
   /** Detail d'un echange. */

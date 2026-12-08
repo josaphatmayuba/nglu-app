@@ -195,9 +195,8 @@ export function formatCurrencyRows(rows = [], fallbackSymbol = "CDF") {
 export function money(n, currency = "CDF") {
   const v = Number(n || 0);
   const symbol = decodeCurrencyText(currency || "CDF").trim() || "CDF";
-  if (Math.abs(v) >= 1_000_000) return `${symbol} ${(v / 1_000_000).toFixed(1).replace(".0", "")}M`;
-  // Pas d'abréviation K : les milliers s'affichent en entier (ex. « $ 2 000 »).
-  return `${symbol} ${v.toLocaleString("fr-FR", { maximumFractionDigits: Math.abs(v) >= 1_000 ? 0 : 2 })}`;
+  // Regle projet : on n arrondit jamais l argent (ni K, ni M, ni 0 decimale).
+  return `${symbol} ${fmtAmount2(v)}`;
 }
 
 // Montant complet, sans abréviation (ex. « $ 9 591 450 »). Utilisé pour
@@ -205,7 +204,13 @@ export function money(n, currency = "CDF") {
 export function moneyExact(n, currency = "CDF") {
   const v = Number(n || 0);
   const symbol = decodeCurrencyText(currency || "CDF").trim() || "CDF";
-  return `${symbol} ${v.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${symbol} ${fmtAmount2(v)}`;
+}
+
+// 2 decimales exactes ; separateur de milliers = espace insecable classique
+// (U+202F, l espace fine de fr-FR, est mal rendu par certaines polices).
+function fmtAmount2(v) {
+  return v.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/[ ]/g, " ");
 }
 
 // ── Moyens de paiement configurables (table paymentMethod partagée avec le CRM) ──

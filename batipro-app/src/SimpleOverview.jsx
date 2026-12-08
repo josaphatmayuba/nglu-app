@@ -83,6 +83,10 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
   const feeList = (fees || []).filter((f) => f.mode && f.mode !== "none");
   const feePaid = feeList.reduce((t, f) => t + Number(f.paid || 0), 0);
   const feeRemaining = feeList.reduce((t, f) => t + Number(f.remaining || 0), 0);
+  // Paye au-dela du du (avance a deduire des prochains honoraires) : jamais masque par un 0.
+  const feeOverpaid = feeList.reduce((t, f) => t + Number(f.overpaid ?? Math.max(Number(f.paid || 0) - Number(f.due || 0), 0)), 0);
+  const feeBalanceLabel = feeOverpaid > 0 ? "Payé en trop (honoraires)" : "Reste à payer (honoraires)";
+  const feeValue = feeOverpaid > 0 ? feeOverpaid : feeRemaining;
   const hasMoney = funds && (funds.received != null || funds.available != null);
 
   return (
@@ -109,7 +113,7 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
           <div className="sov-money">
             <div><small>Dépensé</small><strong>{fmtMoney(nature?.total ?? 0, currency)}</strong></div>
             <div><small>Honoraires payés</small><strong>{fmtMoney(feePaid, currency)}</strong></div>
-            <div className="sov-ok"><small>Reste à payer (honoraires)</small><strong>{feeList.length ? fmtMoney(feeRemaining, currency, 2) : "—"}</strong></div>
+            <div className="sov-ok"><small>{feeBalanceLabel}</small><strong className={feeOverpaid > 0 ? "sov-over" : undefined}>{feeList.length ? fmtMoney(feeValue, currency, 2) : "—"}</strong></div>
           </div>
         ) : hasMoney ? (
           <div className="sov-money">
@@ -118,10 +122,26 @@ export default function SimpleOverview({ loading, progress, phaseLabel, currency
             <div className={Number(funds.available) < 0 ? "sov-neg" : "sov-ok"}><small>Il reste en caisse</small><strong>{fmtMoney(funds.available, currency)}</strong></div>
           </div>
         ) : <p className="sov-muted" style={{ margin: 0 }}>Aucun fonds enregistré pour ce chantier.</p>}
+        {!hideCash && funds?.account?.has_account && (
+          <div className="sov-account" aria-label="Compte du chantier">
+            <div className="sov-line">
+              <span className="sov-muted">Solde du compte chantier</span>
+              <strong>{(funds.account.balances || []).length
+                ? funds.account.balances.map((b, i) => <span key={i} className={Number(b.balance) < 0 ? "sov-neg" : undefined} style={{ marginLeft: i ? 8 : 0 }}>{fmtMoney(b.balance, b.currency_code || currency, 2)}</span>)
+                : fmtMoney(0, currency, 2)}</strong>
+            </div>
+            <div className="sov-line">
+              <span className="sov-muted">Avancé par la Caisse</span>
+              <strong>{(funds.account.advanced_by_caisse || []).filter((a) => Number(a.amount) !== 0).length
+                ? funds.account.advanced_by_caisse.filter((a) => Number(a.amount) !== 0).map((a, i) => <span key={i} style={{ marginLeft: i ? 8 : 0 }}>{fmtMoney(a.amount, a.currency_code || currency, 2)}</span>)
+                : fmtMoney(0, currency, 2)}</strong>
+            </div>
+          </div>
+        )}
         {!hideCash && (
           <div className="sov-line" style={{ marginTop: 10 }}>
-            <span className="sov-muted">Reste à payer (honoraires)</span>
-            <strong className="sov-due">{feeList.length ? fmtMoney(feeRemaining, currency, 2) : "Non configuré"}</strong>
+            <span className="sov-muted">{feeBalanceLabel}</span>
+            <strong className={feeOverpaid > 0 ? "sov-over" : "sov-due"}>{feeList.length ? fmtMoney(feeValue, currency, 2) : "Non configuré"}</strong>
           </div>
         )}
         {onOpenStatement && (

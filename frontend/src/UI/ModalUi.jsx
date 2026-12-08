@@ -1,5 +1,5 @@
 import { cn } from "@/utils/functions";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export default function ModalUi({
@@ -23,6 +23,26 @@ export default function ModalUi({
     };
   }, [open, openLocal]);
 
+  const dialogRef = useRef(null);
+  const isOpen = openLocal || open;
+
+  // Focus dans la fenetre a l ouverture, rendu au declencheur a la fermeture ; Echap ferme.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const trigger = document.activeElement;
+    dialogRef.current?.focus({ preventScroll: true });
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      handleCloseRef.current?.();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (trigger && trigger.isConnected && typeof trigger.focus === "function") trigger.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
   const handleClose = () => {
     const close = () => {
       setOpen(false);
@@ -30,6 +50,8 @@ export default function ModalUi({
     if (onClose) onClose(close);
     else close();
   };
+  const handleCloseRef = useRef(null);
+  handleCloseRef.current = handleClose;
   const handleClick = () => {
     setOpen(!open);
   };
@@ -39,13 +61,18 @@ export default function ModalUi({
       {button ? <span onClick={handleClick}>{button}</span> : null}
       {(openLocal || open) &&
         createPortal(
-          <div className="h-screen w-screen fixed top-0 left-0 right-0 z-[31] bottom-0 flex items-center justify-center p-4">
+          <div className="h-[100dvh] w-screen fixed top-0 left-0 right-0 z-[31] bottom-0 flex items-center justify-center p-4">
             <div
               onClick={outsideClick ? handleClose : null}
               className="absolute inset-0 bg-ink-900/50 backdrop-blur-sm"></div>
             <div
+              ref={dialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-label={typeof title === "string" ? title : undefined}
               className={cn(
-                `relative bg-white min-w-[320px] w-full md:w-auto max-h-[90vh] rounded-2xl border border-ink-200 shadow-2xl flex flex-col overflow-hidden`,
+                `relative bg-white min-w-[320px] max-w-full w-full md:w-auto max-h-[90dvh] outline-none rounded-2xl border border-ink-200 shadow-2xl flex flex-col overflow-hidden`,
                 { [className]: className }
               )}>
               <div className="bg-white flex justify-between items-center sticky top-0 border-b border-ink-100 rounded-t-2xl">
@@ -64,7 +91,7 @@ export default function ModalUi({
                     {extra || null}
                     {closeIcon && (
                       <button
-                        className="p-1.5 rounded-md text-ink-500 hover:bg-ink-100 hover:text-ink-900 transition"
+                        className="p-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-md text-ink-500 hover:bg-ink-100 hover:text-ink-900 transition"
                         onClick={handleClose}
                         aria-label="Fermer">
                         <svg

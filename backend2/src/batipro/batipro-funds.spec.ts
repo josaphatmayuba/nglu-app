@@ -50,6 +50,7 @@ function setup(opts: { postResult?: any; postError?: Error; fund?: any; postedEn
   svc.getProject = jest.fn().mockResolvedValue({ id: 5, code: "CH-5", name: "Villa", currencyId: USD });
   svc.findActiveCurrency = jest.fn().mockImplementation(async (id: number) => (id === USD || id === CDF ? { id, currencyCode: id === USD ? "USD" : "CDF" } : null));
   svc.resolveAnalyticProjectId = jest.fn().mockResolvedValue(77);
+  svc.ensureProjectAccount = jest.fn().mockResolvedValue(900);
   svc.getProjectFund = jest.fn().mockImplementation(async (id: number) => ({ id }));
   svc.getFundRow = jest.fn().mockResolvedValue(opts.fund ?? null);
   svc.findPostedFundingEntryId = jest.fn().mockResolvedValue(opts.postedEntryId ?? null);
@@ -82,6 +83,8 @@ describe("BatiPro fonds du chantier - creation", () => {
         date: "2026-10-20",
         amountsByRole: { mobile_money: 1500.25, partner_account: 1500.25 },
         dimensions: { projectId: 77 },
+        // L apport va dans le compte reserve du chantier, plus dans la caisse generale.
+        accountOverrides: { mobile_money: 900 },
       }),
       ORG,
       9,

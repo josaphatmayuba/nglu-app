@@ -320,6 +320,8 @@ export class RecordPaymentDto {
   @IsNumber() @Min(0) amount!: number;
   // Obligatoire (verifie cote service) si la devise du document differe de celle du chantier.
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 6 }) @IsPositive() @Max(999999999999) fx_rate?: number;
+  // Compte source du paiement : project_fund | treasury:cash|bank|mobile_money | treasury:<id>. Absent = comportement historique.
+  @IsOptional() @IsString() @Matches(/^(project_fund|treasury:(cash|bank|mobile_money|[0-9]+))$/) source?: string;
 }
 
 // Fixe/corrige le taux fige d'un document en autre devise que son chantier.

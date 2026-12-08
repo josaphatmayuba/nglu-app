@@ -6,7 +6,7 @@ import { AiAssistant } from "./aiAssistant.jsx";
 import { cleanCurrencySymbol, defaultSymbol } from "./currency.js";
 import { Forecast } from "./forecast.jsx";
 import { fmtDate } from "./dates.js";
-import { AccountLedgerModal, ProjectEntriesModal, SupplierDetailModal, PurchaseOrderModal, EntryDetailModal, ExchangeDetailModal, PurchaseInvoiceModal, PendingDetailModal, curLabel, fmtExactAmount, moneyExact } from "./detail.jsx";
+import { AccountLedgerModal, ProjectEntriesModal, SupplierDetailModal, PurchaseOrderModal, EntryDetailModal, ExchangeDetailModal, PurchaseInvoiceModal, PendingDetailModal, ExchangeClearingLine, readableParticulars, curLabel, fmtExactAmount, moneyExact } from "./detail.jsx";
 
 /* ───────────────────────────────────────────────────────────────────────
    Icônes (SVG inline, style lucide) — aucune dépendance externe.
@@ -141,6 +141,8 @@ const accountType = (a) => a.accountType || a.account?.type || a.type || "—";
 const accountText = (a) => `${accountLabel(a)} ${a.account || ""} ${accountType(a)}`.toLowerCase();
 const balanceOf = (a) => Number((a.balance ?? (Number(a.totalDebit || 0) - Number(a.totalCredit || 0))) || 0);
 const hasAny = (a, words) => words.some((w) => accountText(a).includes(w));
+// Compte de passage des changes (flag backend isExchangeClearing) : exclu des soldes/listes.
+const notClearing = (list) => (list || []).filter((a) => !a.isExchangeClearing);
 const isTreasuryAccount = (a) => hasAny(a, ["banque", "bank", "caisse", "cash", "trésorerie", "tresorerie"]);
 const isReceivableAccount = (a) => hasAny(a, ["client", "customer", "receivable", "locataire", "tenant"]);
 const isPayableAccount = (a) => hasAny(a, ["fournisseur", "supplier", "payable", "dette"]);
@@ -460,20 +462,20 @@ function App() {
     types: <Types canMutate={canMutate} accounts={data.accounts} />,
     approbations: <Approbations canMutate={canMutate} />,
     grandlivre: <GrandLivre curFilter={curFilter} dateRange={dateRange} />,
-    plan: <Plan accounts={fc.accounts} trialBalance={fc.trialBalance} incomeStatement={fc.incomeStatement} balanceSheet={fc.balanceSheet} canMutate={canMutate} onNew={() => setModal({ kind: "account" })} />,
-    tiers: <Tiers accounts={fc.accounts} />,
+    plan: <Plan accounts={notClearing(fc.accounts)} hasClearing={(fc.accounts || []).some((a) => a.isExchangeClearing)} trialBalance={fc.trialBalance} incomeStatement={fc.incomeStatement} balanceSheet={fc.balanceSheet} canMutate={canMutate} onNew={() => setModal({ kind: "account" })} />,
+    tiers: <Tiers accounts={notClearing(fc.accounts)} />,
     tresorerie: <Tresorerie canMutate={canMutate} />,
     change: <Change accounts={data.accounts} currencies={data.currencies} canMutate={canMutate} />,
-    immo: <Immo accounts={fc.accounts} />,
+    immo: <Immo accounts={notClearing(fc.accounts)} />,
     analytique: <Analytique />,
     budget: <Budget />,
-    capacite: <Capacite accounts={fc.accounts} />,
+    capacite: <Capacite accounts={notClearing(fc.accounts)} />,
     forecast: <Forecast />,
     fournisseurs: <Fournisseurs canMutate={canMutate} />,
     achats: <Achats canMutate={canMutate} />,
     stock: <Stock />,
     etats: <Etats is={fc.incomeStatement} bs={fc.balanceSheet} tb={fc.trialBalance} curFilter={curFilter} />,
-    tva: <Tva accounts={fc.accounts} canMutate={canMutate} />,
+    tva: <Tva accounts={notClearing(fc.accounts)} canMutate={canMutate} />,
     parametres: <Parametres />,
   };
 
@@ -655,7 +657,7 @@ function Dashboard({ is, transactions, go, onNew, canMutate }) {
         <div className="section-head"><h3 className="font-display">Dernières écritures</h3><span className="tiny">toucher une ligne pour le détail</span></div>
         {txs.length === 0 ? <p className="muted tiny">Aucune écriture réelle.</p> : txs.slice(0, 6).map((t) => (
           <button type="button" key={t.id} onClick={() => setOpenId(t.id)} style={{ display: "flex", width: "100%", flexWrap: "wrap", gap: 8, justifyContent: "space-between", alignItems: "center", minHeight: 44, padding: "8px 0", background: "none", border: 0, borderBottom: "1px solid var(--ink-100)", textAlign: "left", cursor: "pointer", font: "inherit" }}>
-            <span style={{ minWidth: 0, flex: "1 1 180px", overflowWrap: "anywhere" }}><b>{t.reference || `#${t.id}`}</b> · {fmtDate(t.date, "")}<span className="muted tiny" style={{ display: "block" }}>{t.particulars}</span></span>
+            <span style={{ minWidth: 0, flex: "1 1 180px", overflowWrap: "anywhere" }}><b>{t.reference || `#${t.id}`}</b> · {fmtDate(t.date, "")}<span className="muted tiny" style={{ display: "block" }}>{readableParticulars(t.particulars)}</span></span>
             <span className="num" style={{ fontWeight: 600 }}>{fmtExact(String(t.totalDebit ?? t.amount ?? "0"))} {t.currencyCode || "(devise non précisée)"}</span>
           </button>
         ))}
@@ -685,7 +687,7 @@ function Journaux({ transactions, onNew, canMutate }) {
     id: t.id,
     date: fmtDate(t.date, ""),
     piece: t.reference || `${codeFor(t)}-${String(t.id).padStart(4, "0")}`,
-    label: t.particulars,
+    label: readableParticulars(t.particulars),
     debit: Number(t.totalDebit ?? t.amount ?? 0),
     credit: Number(t.totalCredit ?? t.amount ?? 0),
     currencyCode: t.currencyCode || CUR,
@@ -793,7 +795,7 @@ function Ecritures({ curFilter, dateRange, onNew, canMutate }) {
     date: fmtDate(t.date, ""),
     journal: String(t.sourceModule || t.type || "OD").slice(0, 12),
     reference: t.reference || (t.id != null ? `#${t.id}` : ""),
-    label: t.particulars,
+    label: readableParticulars(t.particulars),
     amount: Number(t.totalDebit ?? t.amount ?? 0),
     currencyCode: t.currencyCode,
     currencyId: t.currencyId,
@@ -1429,7 +1431,7 @@ function GrandLivre({ curFilter, dateRange }) {
                 <tr key={e.id} style={{ cursor: "pointer", ...(e.reversalOfId ? { opacity: 0.6 } : {}) }} onClick={() => setOpenId(e.id)} title="Voir le détail">
                   <td>{fmtDate(e.date, "")}</td>
                   <td className="muted">{e.reference || `#${e.id}`}</td>
-                  <td style={{ fontVariantNumeric: "normal" }}>{e.particulars}</td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{readableParticulars(e.particulars)}</td>
                   <td><span className="chip">{e.sourceModule || "—"}</span></td>
                   <td className="r pos">{fmt(e.totalDebit)} {e.currencyCode || CUR}</td>
                   <td className="r neg">{fmt(e.totalCredit)} {e.currencyCode || CUR}</td>
@@ -1465,7 +1467,7 @@ function GrandLivre({ curFilter, dateRange }) {
 }
 
 /* ── Plan comptable ────────────────────────────────────────────────────── */
-function Plan({ accounts, trialBalance, incomeStatement, balanceSheet, canMutate, onNew }) {
+function Plan({ accounts, hasClearing, trialBalance, incomeStatement, balanceSheet, canMutate, onNew }) {
   // SIFA : pas de melange de devises. On affiche les totaux par devise.
   const assetsCur = balanceSheet?.assetsByCurrency || [];
   const liabCur = balanceSheet?.liabilitiesByCurrency || [];
@@ -1484,6 +1486,7 @@ function Plan({ accounts, trialBalance, incomeStatement, balanceSheet, canMutate
         <Mini label="Charges (cumul)" value={<ByCur list={expCur} />} valueClass="neg" />
       </div>
       <div className="searchbar"><PageAction action="Nouveau compte" onAction={onNew} disabled={!canMutate} /></div>
+      {hasClearing && <ExchangeClearingLine style={{ marginBottom: 12 }} />}
       <div className="card pad table-card">
         <div className="tbl-scroll">
           <table className="tbl num" style={{ minWidth: 560 }}>
@@ -1661,6 +1664,7 @@ function Change({ accounts = [], currencies = [], canMutate }) {
         <Mini label="Annulés" value={list.length - posted.length} tone={list.length - posted.length ? "warn" : undefined} />
         <Mini label="Source" value="Ledger" tone="info" />
       </div>
+      <ExchangeClearingLine key={`clr-${list.length}-${posted.length}`} style={{ marginBottom: 14 }} />
       {rows === null ? (
         <div className="card pad muted">Chargement…</div>
       ) : list.length === 0 ? (
@@ -3158,6 +3162,7 @@ function Etats({ is, bs, tb, curFilter = "" }) {
                 {liveBs.assets.map((r) => <div className="ln" {...drill(r)} key={`a${r.id}-${r.currencyId ?? "x"}`}><span className="muted">{r.subAccount || r.account}</span><span>{mc(r.amount, r)}</span></div>)}
                 <div className="ln total" style={{ background: "var(--blue-50)" }}><span style={{ color: "var(--blue-800)" }}>Total Actif</span><span><ByCur list={liveBs.assetsByCurrency} /></span></div>
               </div>
+              {(liveBs.exchangeClearing || []).length > 0 && <ExchangeClearingLine style={{ marginTop: 8 }} />}
             </div>
             <div>
               <div className="tiny" style={{ textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 4 }}>Passif + Capitaux propres</div>

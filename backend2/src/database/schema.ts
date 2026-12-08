@@ -1763,6 +1763,8 @@ export const realEstateMaintenanceRequests = mysqlTable("real_estate_maintenance
   description: text("description"),
   // Chantier de travaux = projet analytique (lie au module Projets de la compta).
   projectId: bigint("project_id", { mode: "number" }),
+  // Poste de travaux par defaut des couts du ticket (migration 0354, liste fixe maintenance-work-category.ts).
+  defaultWorkCategory: varchar("default_work_category", { length: 40 }),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at"),
   updatedAt: timestamp("updated_at"),
@@ -1791,6 +1793,8 @@ export const realEstateMaintenanceCosts = mysqlTable("real_estate_maintenance_co
   // Ventilation analytique : la depense est portee sur le projet du chantier.
   projectId: bigint("project_id", { mode: "number" }),
   // Qui paie (migration 0341) : syndic | owner_kept | owner_fund | manager.
+  // Poste de travaux (migration 0354) ; NULL = non classe.
+  workCategory: varchar("work_category", { length: 40 }),
   paidBy: varchar("paid_by", { length: 20 }).default("owner_kept").notNull(),
   // Fonds du bien debite (real_estate_property_funds) quand paid_by = syndic | owner_fund.
   fundId: bigint("fund_id", { mode: "number" }),
@@ -3299,6 +3303,8 @@ export const batiproProjects = mysqlTable("batipro_projects", {
   // Chantier affiche dans Domus comme bien "en construction" (migration 0320).
   domusVisible: tinyint("domus_visible").default(0).notNull(),
   domusPropertyId: bigint("domus_property_id", { mode: "number" }),
+  // Compte reserve du chantier : sous-compte Asset "Caisse chantier ..." (migration 0353), cree a la demande.
+  fundAccountId: bigint("fund_account_id", { mode: "number" }),
   manager: varchar("manager", { length: 255 }),
   status: varchar("status", { length: 40 }).default("Planifie").notNull(),
   progress: int("progress").default(0).notNull(),

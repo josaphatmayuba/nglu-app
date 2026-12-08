@@ -641,7 +641,7 @@ function ProjectDetail({ project, onBack, canMutate, projects, tasks, materials,
       progress: p.progress,
       phaseLabel: curPhase?.label || null,
       currency: budgetCur,
-      funds: budget && budget.funds_received != null ? { received: budget.funds_received, available: budget.funds_available } : null,
+      funds: budget && budget.funds_received != null ? { received: budget.funds_received, available: budget.funds_available, account: budget.funds_account || null } : null,
       nature: { rows, total: rows.reduce((s, r) => s + Number(r.amount || 0), 0) },
       fees: (budget?.fees || []).map((f) => ({
         ...f,
@@ -2179,12 +2179,12 @@ function BonsCommande({ projects, canMutate, fixedProjectId, materials }) {
     catch (err) { setError(err.message || String(err)); }
   };
   const pay = (d) => setPayModal(d);
-  const confirmPay = async (amount, fxRate) => {
+  const confirmPay = async (amount, fxRate, _fxSource, source) => {
     const d = payModal;
     setError(""); setNotice(""); setBusy(d.id); setPayModal(null);
     try {
       if (d.status === "draft") await api.shareDocument(d.id);
-      const r = await api.recordPayment(d.id, amount, fxRate);
+      const r = await api.recordPayment(d.id, amount, fxRate, source);
       setNotice(`Règlement enregistré. Solde : ${money(r.balance, d.currencyCode || cur)}.`);
       load();
     } catch (err) { setError(err.message || String(err)); }
@@ -2265,11 +2265,11 @@ function BonsCommande({ projects, canMutate, fixedProjectId, materials }) {
       setPhotoUploads((c) => ({ ...c, [invoiceId]: { poId, file, status: "error", message: err.message || String(err) } }));
     }
   };
-  const confirmPayInvoice = async (amount, fxRate) => {
+  const confirmPayInvoice = async (amount, fxRate, _fxSource, source) => {
     const { invoice, po } = invoicePayModal;
     setError(""); setNotice(""); setBusy(invoice.id); setInvoicePayModal(null);
     try {
-      const r = await api.recordPayment(invoice.id, amount, fxRate);
+      const r = await api.recordPayment(invoice.id, amount, fxRate, source);
       setNotice(`Règlement enregistré. Solde : ${money(r.balance, invoice.currencyCode || cur)}.`);
       loadPoInvoices(po.id);
     } catch (err) { setError(err.message || String(err)); }
@@ -2523,6 +2523,7 @@ function BonsCommande({ projects, canMutate, fixedProjectId, materials }) {
       )}
       {payModal && (
         <PaymentModal
+          projectId={projectId}
           balance={Math.max(0, n(payModal.totalTtc) - n(payModal.paidAmount))}
           currencyCode={payModal.currencyCode || cur}
           currencyId={payModal.currencyId}
@@ -2573,6 +2574,7 @@ function BonsCommande({ projects, canMutate, fixedProjectId, materials }) {
       )}
       {invoicePayModal && (
         <PaymentModal
+          projectId={projectId}
           balance={Math.max(0, n(invoicePayModal.invoice.totalTtc) - n(invoicePayModal.invoice.paidAmount))}
           currencyCode={invoicePayModal.invoice.currencyCode || cur}
           currencyId={invoicePayModal.invoice.currencyId}
@@ -3487,11 +3489,11 @@ function Factures({ projects, canMutate, fixedProjectId }) {
   };
 
   const pay = (d) => setPayModal(d);
-  const confirmPay = async (amount, fxRate) => {
+  const confirmPay = async (amount, fxRate, _fxSource, source) => {
     const d = payModal;
     setError(""); setNotice(""); setBusy(d.id); setPayModal(null);
     try {
-      const r = await api.recordPayment(d.id, amount, fxRate);
+      const r = await api.recordPayment(d.id, amount, fxRate, source);
       setNotice(`Règlement enregistré. Solde : ${money(r.balance, d.currencyCode || cur)}.`);
       load();
     } catch (err) { setError(err.message || String(err)); }
@@ -3563,6 +3565,7 @@ function Factures({ projects, canMutate, fixedProjectId }) {
       </div>
       {payModal && (
         <PaymentModal
+          projectId={projectId}
           balance={Math.max(0, n(payModal.totalTtc) - n(payModal.paidAmount))}
           currencyCode={payModal.currencyCode || cur}
           currencyId={payModal.currencyId}
@@ -5277,7 +5280,7 @@ function ServiceExpensesTab({ projects = [], canMutate = true, onOpenProject }) 
   const done = (msg) => { setNotice(msg); load(); };
   const doCancel = async (reason) => { await api.cancelExpense(confirm.row.documentId, reason); setConfirm(null); done("Dépense annulée."); };
   const doDelete = async () => { await api.deleteExpense(confirm.row.documentId); setConfirm(null); done("Dépense supprimée."); };
-  const doPay = async (amount, fxRate) => { await api.recordPayment(payRow.documentId, amount, fxRate); setPayRow(null); done("Règlement enregistré."); };
+  const doPay = async (amount, fxRate, _fxSource, source) => { await api.recordPayment(payRow.documentId, amount, fxRate, source); setPayRow(null); done("Règlement enregistré."); };
   const onFile = async (e) => {
     const f = e.target.files?.[0]; e.target.value = "";
     const id = uploadFor.current; uploadFor.current = null;
@@ -5458,6 +5461,7 @@ function ServiceExpensesTab({ projects = [], canMutate = true, onOpenProject }) 
       )}
       {payRow && (
         <PaymentModal
+          projectId={payRow.projectId}
           balance={Number(bigToDec(decToBig(payRow.docTotalTtc) - decToBig(payRow.docPaidAmount)))}
           currencyCode={payRow.currencyCode}
           currencyId={payRow.currencyId}
@@ -5743,8 +5747,22 @@ function DocFxNote({ converted, unconverted, budgetCur, onFix }) {
 
 // Règlement d'un document (bon de commande / facture) — montant toujours dans
 // la devise du document (le backend ne convertit pas), affichée en lecture seule.
-function PaymentModal({ balance, currencyCode, currencyId, projectCurrencyId, projectCurrencyCode, onClose, onConfirm }) {
-  const [amount, setAmount] = React.useState(balance);
+function PaymentModal({ projectId, balance, currencyCode, currencyId, projectCurrencyId, projectCurrencyCode, onClose, onConfirm }) {
+  const [amount, setAmount] = React.useState(Number.isFinite(Number(balance)) ? Number(Number(balance).toFixed(2)) : balance);
+  // Compte source : par défaut le compte chantier si son solde dans la devise du paiement couvre le montant, sinon la Caisse.
+  const [sources, setSources] = React.useState(null);
+  const [sourceKey, setSourceKey] = React.useState("");
+  const [sourceTouched, setSourceTouched] = React.useState(false);
+  React.useEffect(() => {
+    if (!projectId) return;
+    api.projectPaymentSources(projectId).then(setSources).catch(() => setSources(null));
+  }, [projectId]);
+  const balanceIn = (opt) => (opt?.balances || []).find((b) => Number(b.currencyId) === Number(currencyId ?? projectCurrencyId))?.balance ?? 0;
+  React.useEffect(() => {
+    if (!sources || sourceTouched) return;
+    const fund = sources.options.find((o) => o.key === "project_fund");
+    setSourceKey(fund && n(balanceIn(fund)) >= n(amount) && n(amount) > 0 ? "project_fund" : "treasury:cash");
+  }, [sources, amount, sourceTouched]);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [fxRate, setFxRate] = React.useState("");
@@ -5755,7 +5773,7 @@ function PaymentModal({ balance, currencyCode, currencyId, projectCurrencyId, pr
     if (!(n(amount) > 0)) { setError("Montant invalide."); return; }
     if (foreign && !(n(fxRate) > 0)) { setError("Le taux du jour est obligatoire : ce document est dans une autre devise que le chantier."); return; }
     setError(""); setBusy(true);
-    try { await onConfirm(n(amount), foreign ? n(fxRate) : undefined, fxSource); }
+    try { await onConfirm(n(amount), foreign ? n(fxRate) : undefined, fxSource, sourceKey || undefined); }
     catch (err) { setError(err.message || String(err)); setBusy(false); }
   };
   return (
@@ -5774,6 +5792,18 @@ function PaymentModal({ balance, currencyCode, currencyId, projectCurrencyId, pr
             <span>Montant réglé ({currencyCode || "—"})</span>
             <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus required />
           </label>
+          {sources && (
+            <label className="field" style={{ gridColumn: "1 / -1" }}>
+              <span>Compte source</span>
+              <select value={sourceKey} onChange={(e) => { setSourceTouched(true); setSourceKey(e.target.value); }}>
+                {sources.options.map((o) => {
+                  const bal = (o.balances || []).filter((b) => n(b.balance) !== 0).map((b) => money(b.balance, b.currencyCode)).join(" + ");
+                  return <option key={o.key} value={o.key}>{o.label}{bal ? ` — solde ${bal}` : ""}</option>;
+                })}
+              </select>
+              <small className="muted">Seul le compte choisi est débité.</small>
+            </label>
+          )}
           {foreign && (
             <FxRateField
               required

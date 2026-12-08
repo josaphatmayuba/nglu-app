@@ -279,7 +279,7 @@ function OperationFormModal({ lang, types, animals, currencies, defaultCurrencyI
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(20,20,20,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200, padding: 12 }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="card" style={{ width: "100%", maxWidth: 520, maxHeight: "90vh", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="card" style={{ width: "100%", maxWidth: 520, maxHeight: "90dvh", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ fontFamily: "var(--font-display)", fontSize: 18, fontWeight: 600 }}>{lang === "fr" ? "Nouvel acte" : "New operation"}</div>
           <button className="btn btn-sm btn-ghost" onClick={onClose}><Icon name="x" size={16}/></button>

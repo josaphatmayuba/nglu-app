@@ -4,6 +4,7 @@ import App from "./app.jsx";
 import { bootstrapAuth } from "./auth.jsx";
 import { mountVersionBadge } from "./version-badge.js";
 import "./styles/app.css";
+import "./components/modalA11y.js";
 
 class ErrorBoundary extends React.Component {
   state = { err: null };

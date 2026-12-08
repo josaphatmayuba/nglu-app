@@ -175,6 +175,13 @@ export class BatiproController {
     return this.batipro.listProjectFunds(id, orgId, scope);
   }
 
+  @ApiOperation({ summary: "Comptes sources proposes pour un paiement du chantier (compte chantier, caisse, banque, mobile money) avec soldes par devise" })
+  @Permissions("readAll-batipro")
+  @Get("projects/:id/payment-sources")
+  projectPaymentSources(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentBatiproProject() scope: BatiproProjectScope) {
+    return this.batipro.projectPaymentSources(id, orgId, scope);
+  }
+
   @ApiOperation({ summary: "Releve des transactions du chantier (entrees/sorties, solde courant == fonds disponibles)" })
   @Permissions("readAll-batipro")
   @Get("projects/:id/statement")
@@ -183,11 +190,12 @@ export class BatiproController {
     @Query("from") from: string | undefined,
     @Query("to") to: string | undefined,
     @Query("category") category: string | undefined,
+    @Query("show_cancelled") showCancelled: string | undefined,
     @CurrentOrg() orgId: number,
     @CurrentBatiproProject() scope: BatiproProjectScope,
   ) {
     const iso = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
-    return this.batipro.buildProjectStatement(id, orgId, { from: iso(from), to: iso(to), category: category || null }, scope);
+    return this.batipro.buildProjectStatement(id, orgId, { from: iso(from), to: iso(to), category: category || null, showCancelled: showCancelled === "1" || showCancelled === "true" }, scope);
   }
 
   @ApiOperation({ summary: "Enregistre un versement de fonds (ecriture ledger batipro_project_funding)" })
@@ -916,7 +924,7 @@ export class BatiproController {
   @Permissions("update-batipro")
   @Post("documents/:id/payment")
   recordPayment(@Param("id", ParseIntPipe) id: number, @Body() body: RecordPaymentDto, @CurrentOrg() orgId: number, @CurrentUserId() userId: number) {
-    return this.batipro.recordPayment(id, body.amount, orgId, userId || undefined, body.fx_rate);
+    return this.batipro.recordPayment(id, body.amount, orgId, userId || undefined, body.fx_rate, body.source);
   }
 
   @ApiOperation({ summary: "Annule le dernier reglement d'un BC / facture fournisseur et contre-passe l'ecriture (motif obligatoire)" })

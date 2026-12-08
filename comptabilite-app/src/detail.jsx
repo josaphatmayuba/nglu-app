@@ -2,7 +2,7 @@
 // Règles : devise toujours affichée (depuis la BD), montants exacts (2 décimales, jamais arrondis).
 import React from "react";
 import { api } from "./api.js";
-import { cleanCurrencySymbol } from "./currency.js";
+import { cleanCurrencySymbol, decodeCurrencyText } from "./currency.js";
 import { fmtDate } from "./dates.js";
 
 export const SOURCE_LABELS = {
@@ -111,7 +111,7 @@ export function EntryDetailModal({ entryId, onClose }) {
       {!data && !error && <p className="muted">Chargement…</p>}
       {data && (
         <div style={{ display: "grid", gap: 12 }}>
-          <div style={{ fontWeight: 600 }}>{e.particulars}</div>
+          <div style={{ fontWeight: 600 }}>{readableParticulars(e.particulars)}{readableParticulars(e.particulars) !== e.particulars ? <div className="muted tiny" style={{ fontWeight: 400 }}>Libellé d'origine : {e.particulars}</div> : null}</div>
           <LinesTable lines={data.lines} cur={e.currency} />
           <div style={{ fontSize: 13 }}>Total débit {moneyExact(data.totalDebit, e.currency)} · Total crédit {moneyExact(data.totalCredit, e.currency)}</div>
           <div style={{ display: "grid", gap: 6 }}>
@@ -223,7 +223,7 @@ export function AccountLedgerModal({ accountId, title, currencyCode, dateRange, 
               {rows.map((l, i) => (
                 <tr key={i} style={{ cursor: "pointer" }} onClick={() => setOpenId(l.entryId)}>
                   <td>{dateOnly(l.date)}</td>
-                  <td style={{ fontVariantNumeric: "normal" }}>{l.reference || `#${l.entryId}`}<div className="muted tiny">{l.particulars}</div></td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{readableParticulars(l.particulars) || `Écriture #${l.entryId}`}<div className="muted tiny">{l.reference || `#${l.entryId}`}</div></td>
                   <td className="r">{l.side === "DEBIT" ? `${fmtExactAmount(Number(l.amount).toFixed(2))} ${l.cur}` : ""}</td>
                   <td className="r">{l.side === "CREDIT" ? `${fmtExactAmount(Number(l.amount).toFixed(2))} ${l.cur}` : ""}</td>
                   <td className="r">{fmtExactAmount(l.running)} {l.cur}</td>
@@ -333,7 +333,7 @@ export function ProjectEntriesModal({ project, onClose }) {
               {lines.map((l) => (
                 <tr key={l.lineId} style={{ cursor: "pointer", minHeight: 44 }} onClick={() => setOpenId(l.entryId)}>
                   <td>{dateOnly(l.date)}</td>
-                  <td style={{ fontVariantNumeric: "normal" }}>{l.reference || `#${l.entryId}`}{l.status === "reversed" ? <span className="chip"> contre-passée</span> : null}<div className="muted tiny">{l.particulars}</div></td>
+                  <td style={{ fontVariantNumeric: "normal" }}>{readableParticulars(l.particulars) || `Écriture #${l.entryId}`}{l.status === "reversed" ? <span className="chip"> contre-passée</span> : null}<div className="muted tiny">{l.reference || `#${l.entryId}`}</div></td>
                   <td style={{ fontVariantNumeric: "normal" }}>{l.subAccount || `Compte #${l.accountId}`}</td>
                   <td className="r">{l.side === "DEBIT" ? moneyExact(l.amount, { code: l.currencyCode }) : ""}</td>
                   <td className="r">{l.side === "CREDIT" ? moneyExact(l.amount, { code: l.currencyCode }) : ""}</td>
@@ -457,6 +457,146 @@ export function PurchaseOrderModal({ orderId, code, onClose }) {
           </div>
         </div>
       )}
+    </ModalShell>
+  );
+}
+
+// ── Libellés lisibles des anciennes écritures de fonds (affichage seul, DB inchangée) ──
+// Ancien format backend : "Fonds <nom> - <type> (credit|debit) : <note>". Les nouvelles
+// écritures portent déjà un libellé métier ; celles-ci sont traduites à l'affichage.
+const FUND_OLD_RE = /^Fonds (.+?) - ([a-z_]+) \((credit|debit)\)(?: : ([\s\S]*))?$/;
+const SYNDIC_INCOME = {
+  tenant_syndic: "Part syndic du loyer",
+  deposit_syndic: "Part syndic prise sur la caution",
+  declaration_syndic: "Part syndic déclarée",
+  counter_syndic: "Part syndic encaissée au guichet",
+};
+export function readableParticulars(p) {
+  const s = String(p ?? "");
+  const m = FUND_OLD_RE.exec(s);
+  if (!m) return s;
+  const [, fundName, type, dir, rawNote] = m;
+  const note = String(rawNote || "").replace(/^\s*\[[^\]]*\]\s*/, "").replace(/\s+/g, " ").trim();
+  const isMaint = /^\s*compte\s+maintenance\s*-/i.test(fundName);
+  const who = (isMaint ? fundName.replace(/^\s*compte\s+maintenance\s*-\s*/i, "") : fundName.replace(/^\s*(fonds|compte)\s+syndic\s*-?\s*/i, "")).trim() || fundName.trim();
+  const fundTxt = isMaint ? "compte maintenance" : "fonds syndic";
+  const j = (...a) => a.filter(Boolean).join(" – ");
+  switch (type) {
+    case "owner_deposit": return j(`Apport ${who}`, fundTxt, note);
+    case "opening": return j(`Solde d'ouverture ${who}`, fundTxt, note);
+    case "adjustment": return j(`${dir === "credit" ? "Ajustement (ajout)" : "Ajustement (retrait)"} ${who}`, fundTxt, note);
+    case "maintenance_payment": return j(`Maintenance ${who}`, note || "Paiement maintenance");
+    case "property_expense": return j(`${isMaint ? "Maintenance" : "Syndic"} ${who}`, note || "Dépense du bien");
+    default:
+      if (SYNDIC_INCOME[type]) return j(`Syndic ${who}`, note || SYNDIC_INCOME[type]);
+      return j(`${isMaint ? "Maintenance" : "Syndic"} ${who}`, note || (dir === "credit" ? "Entrée" : "Sortie"));
+  }
+}
+
+// ── Compte de passage des changes ─────────────────────────────────────────────
+// Source : GET /ledger/exchange-clearing. Un change sort une devise et en fait entrer
+// une autre : ce compte n'est PAS de l'argent en caisse. Une ligne par change, montants
+// réels (from_amount → to_amount), solde valorisé = contre-valeur réelle (0,00 si complet).
+const curSym = (symbol, code) => {
+  const d = decodeCurrencyText(symbol || "").trim();
+  return d && !/[&;Ââà]/.test(d) ? d : (code || "");
+};
+const toCentsBig = (v) => {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(v ?? "0").trim());
+  if (!m) return 0n;
+  const c = BigInt(m[2]) * 100n + BigInt(((m[3] || "") + "00").slice(0, 2));
+  return m[1] ? -c : c;
+};
+// Taux lisible = grand montant ÷ petit montant (ex. 1 820 000 FC → 808,89 $ : 2 250), calculé
+// sur les montants réels ; « ≈ » si la division ne tombe pas juste au centime.
+export function exchangeRateText(fromAmount, toAmount) {
+  const a = toCentsBig(fromAmount), b = toCentsBig(toAmount);
+  if (a <= 0n || b <= 0n) return "";
+  const [big, small] = a >= b ? [a, b] : [b, a];
+  const num = big * 100n;
+  const q = (num + small / 2n) / small; // centièmes de taux
+  const exact = num % small === 0n;
+  const int = String(q / 100n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const dec = String(q % 100n).padStart(2, "0");
+  return `${exact ? "" : "≈ "}${int}${dec === "00" ? "" : `,${dec}`}`;
+}
+function valuedText(list) {
+  const arr = (list || []);
+  if (!arr.length) return "0,00";
+  return arr.map((v) => `${fmtExactAmount(v.balance)} ${curSym(v.currencySymbol, v.currencyCode)}`.trim()).join(" · ");
+}
+
+export function useExchangeClearing() {
+  const [data, setData] = React.useState(null);
+  const [error, setError] = React.useState("");
+  React.useEffect(() => {
+    let alive = true;
+    api.exchangeClearing().then((d) => { if (alive) setData(d); }).catch((e) => { if (alive) setError(String(e.message || e)); });
+    return () => { alive = false; };
+  }, []);
+  return { data, error };
+}
+
+// Bandeau compact cliquable : « Compte de passage des changes — solde valorisé : 0,00 $ ».
+export function ExchangeClearingLine({ style }) {
+  const { data, error } = useExchangeClearing();
+  const [open, setOpen] = React.useState(false);
+  if (error || !data) return null;
+  if (!(data.exchanges || []).length && !(data.unlinkedByCurrency || []).length) return null;
+  return (
+    <>
+      <button type="button" className="card pad" onClick={() => setOpen(true)} title="Voir les changes rapprochés"
+        style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%", textAlign: "left", cursor: "pointer", minHeight: 44, ...style }}>
+        <span><b>Compte de passage des changes</b><span className="muted tiny" style={{ display: "block" }}>Pas de l'argent en caisse — les devises changées sont déjà dans la caisse de destination.</span></span>
+        <span style={{ fontWeight: 600 }}>Solde valorisé : {valuedText(data.valuedBalances)}{!data.balanced ? <span className="chip" style={{ marginLeft: 6 }}>à vérifier</span> : null}</span>
+      </button>
+      {open && <ExchangeClearingModal data={data} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+export function ExchangeClearingModal({ data: initial, onClose }) {
+  const fetched = useExchangeClearing();
+  const data = initial || fetched.data;
+  const [openId, setOpenId] = React.useState(null);
+  const rows = data?.exchanges || [];
+  return (
+    <ModalShell title="Compte de passage des changes" subtitle={`Solde valorisé : ${data ? valuedText(data.valuedBalances) : "…"} — compte de passage, pas de l'argent en caisse`} onClose={onClose}
+      actions={<button type="button" className="btn btn-ghost" style={btnStyle} onClick={onClose}>Fermer</button>}>
+      {fetched.error && !initial && <div className="tiny" style={{ color: "var(--rose-600)" }}>{fetched.error}</div>}
+      {!data && !fetched.error && <p className="muted">Chargement…</p>}
+      {data && (
+        <div style={{ display: "grid", gap: 10 }}>
+          <p className="tiny muted" style={{ margin: 0 }}>Chaque change sort une devise d'une caisse et fait entrer l'autre devise dans une caisse. Les deux montants réels se compensent : le solde valorisé est 0,00 quand le change est complet.</p>
+          {rows.length === 0 && <p className="muted">Aucun change enregistré.</p>}
+          {rows.map((r) => {
+            const from = `${fmtExactAmount(r.fromAmount)} ${curSym(r.fromCurrencySymbol, r.fromCurrencyCode)}`.trim();
+            const to = `${fmtExactAmount(r.toAmount)} ${curSym(r.toCurrencySymbol, r.toCurrencyCode)}`.trim();
+            const rate = exchangeRateText(r.fromAmount, r.toAmount);
+            const state = r.status === "reversed" ? "annulé" : r.complete ? "" : "incomplet";
+            return (
+              <div key={r.id} style={{ padding: "10px 0", borderBottom: "1px solid var(--ink-100)", fontSize: 14, opacity: r.status === "reversed" ? 0.6 : 1 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontVariantNumeric: "tabular-nums" }}>{dateOnly(r.date)} · Change {from} → {to}{rate ? ` (taux ${rate})` : ""}</span>
+                  <span>{state ? <span className="chip">{state}</span> : <span className="muted tiny">compensé</span>}</span>
+                </div>
+                <div className="muted tiny" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                  <span>{r.reference || `Change #${r.id}`}</span>
+                  {r.fromEntryId ? <button type="button" className="link" style={btnStyle} onClick={() => setOpenId(r.fromEntryId)}>écriture sortie</button> : null}
+                  {r.toEntryId ? <button type="button" className="link" style={btnStyle} onClick={() => setOpenId(r.toEntryId)}>écriture entrée</button> : null}
+                  {!r.complete && r.status !== "reversed" ? <span>reste à compenser : {fmtExactAmount(r.valuedBalance)} {curSym(r.toCurrencySymbol, r.toCurrencyCode)}</span> : null}
+                </div>
+              </div>
+            );
+          })}
+          {(data.unlinkedByCurrency || []).length > 0 && (
+            <div className="tiny" style={{ color: "var(--rose-600)" }}>
+              Écritures sur ce compte hors change, à régulariser : {data.unlinkedByCurrency.map((u) => `${fmtExactAmount(u.balance)} ${curSym(u.currencySymbol, u.currencyCode)}`).join(" · ")}
+            </div>
+          )}
+        </div>
+      )}
+      {openId != null && <EntryDetailModal entryId={openId} onClose={() => setOpenId(null)} />}
     </ModalShell>
   );
 }

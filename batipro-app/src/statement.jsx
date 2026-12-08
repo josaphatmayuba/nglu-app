@@ -74,6 +74,8 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
   const [category, setCategory] = React.useState("");
+  // Apports annules masques par defaut (la paire apport + annulation ne change pas le solde).
+  const [showCancelled, setShowCancelled] = React.useState(false);
   const [data, setData] = React.useState(dataProp || null);
   const [loading, setLoading] = React.useState(!dataProp);
   const [error, setError] = React.useState("");
@@ -94,13 +96,13 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
     if (dataProp) { setData(dataProp); setLoading(false); return; }
     let alive = true;
     setLoading(true); setError("");
-    const run = fetcher ? fetcher({ from, to, category }) : api.projectStatement(projectId, { from, to, category });
+    const run = fetcher ? fetcher({ from, to, category, showCancelled }) : api.projectStatement(projectId, { from, to, category, showCancelled });
     Promise.resolve(run)
       .then((d) => { if (alive) setData(d); })
       .catch((e) => { if (alive) { setData(null); setError(e?.message || "Impossible de charger le relevé."); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [projectId, from, to, category, dataProp, fetcher, reload]);
+  }, [projectId, from, to, category, showCancelled, dataProp, fetcher, reload]);
 
   const cur = data?.currency_code;
   const chrono = data?.lines || [];
@@ -136,6 +138,12 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
               {cats.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </label>
+          {(showCancelled || Number(data?.cancelled_funds_hidden || 0) > 0) && (
+            <label className="field stmt-check" style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}>
+              <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} style={{ width: 18, height: 18 }} />
+              <span>Voir les apports annulés{!showCancelled ? ` (${data.cancelled_funds_hidden})` : ""}</span>
+            </label>
+          )}
         </>}
         <label className="field" htmlFor="stmt-sort"><span>Trier par</span>
           <select id="stmt-sort" className="stmt-ctl" value={sort} onChange={(e) => setSort(e.target.value)}>
@@ -167,13 +175,31 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
             <>
               <div className="card stmt-kpi"><span className="muted">Matériaux achetés</span><strong>{amt(data.kpis?.materials_total ?? 0, data.kpis?.currency_code || cur)}</strong></div>
               <div className="card stmt-kpi"><span className="muted">Honoraires payés</span><strong>{amt(data.kpis?.fees_paid ?? 0, data.kpis?.currency_code || cur)}</strong></div>
-              <div className="card stmt-kpi"><span className="muted">Reste à payer (honoraires)</span><strong>{data.kpis?.fees_remaining == null ? "Non configuré" : amt(data.kpis.fees_remaining, data.kpis?.currency_code || cur)}</strong></div>
+              {Number(data.kpis?.fees_overpaid || 0) > 0
+                ? <div className="card stmt-kpi"><span className="muted">Payé en trop (honoraires)</span><strong className="sov-over">{amt(data.kpis.fees_overpaid, data.kpis?.currency_code || cur)}</strong></div>
+                : <div className="card stmt-kpi"><span className="muted">Reste à payer (honoraires)</span><strong>{data.kpis?.fees_remaining == null ? "Non configuré" : amt(data.kpis.fees_remaining, data.kpis?.currency_code || cur)}</strong></div>}
             </>
           )}
           {!hideBalance && <div className="card stmt-kpi"><span className="muted">Solde final</span><strong>{amt(data.final_balance ?? data.closing_balance, cur)}</strong></div>}
         </div>
       )}
 
+      {data?.account?.has_account && !hideBalance && (
+        <div className="stmt-totals" aria-label="Compte du chantier">
+          <div className="card stmt-kpi"><span className="muted">Solde du compte chantier</span><strong>{(data.account.balances || []).length ? data.account.balances.map((b) => amt(b.balance, b.currency_code || cur)).join(" + ") : amt(0, cur)}</strong></div>
+          <div className="card stmt-kpi"><span className="muted">Avancé par la Caisse</span><strong>{(data.account.advanced_by_caisse || []).filter((a) => Number(a.amount) !== 0).map((a) => amt(a.amount, a.currency_code || cur)).join(" + ") || amt(0, cur)}</strong></div>
+        </div>
+      )}
+      {data?.account?.has_account && !hideBalance && (data.account.advanced_lines || []).length > 0 && (
+        <details className="card" style={{ padding: 12, marginBottom: 12 }}>
+          <summary>Avancé par la Caisse — détail</summary>
+          <table className="bp card-table"><thead><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr></thead>
+            <tbody>{data.account.advanced_lines.map((l, i) => (
+              <tr key={i}><td data-label="Date" style={{ whiteSpace: "nowrap" }}>{fmtDate(l.date)}</td><td data-label="Libellé">{l.label}</td><td data-label="Montant" style={{ textAlign: "right" }}>{amt(l.amount, l.currency_code || cur)}</td></tr>
+            ))}</tbody>
+          </table>
+        </details>
+      )}
       <div className="card table-card">
         <table className="bp card-table" aria-busy={loading}>
           <thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th>{!hideBalance && <th>Entrée</th>}<th>Sortie</th>{!hideBalance && <th>Solde</th>}</tr></thead>

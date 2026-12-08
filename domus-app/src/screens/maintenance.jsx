@@ -27,6 +27,8 @@ import { useRealtimeReload } from "../realtime.js";
 import { api } from "../api.js";
 import { ApiError, Loading } from "./dashboard.jsx";
 import { ImmoToolbar } from "./ui.jsx";
+import { MaintenanceSpend } from "./maintenanceSpend.jsx";
+import { workCategoryOptions, workCategoryLabel } from "../maintenanceWorkCategories.js";
 import { DomusPropertyField, DomusPropertySelect, FormSection, Modal, ModalActions } from "./biens.jsx";
 import { useConfirm } from "../components/Dialog.jsx";
 import { Lightbox } from "../components/Lightbox.jsx";
@@ -80,10 +82,12 @@ const emptyTicket = {
   currencyId: "",
   assigneeId: "",
   description: "",
+  defaultWorkCategory: "",
 };
 
 const emptyCost = {
   type: "service",
+  workCategory: "",
   description: "",
   amount: "",
   plannedAmount: "",
@@ -208,6 +212,7 @@ export function Maintenance() {
   const [busy, setBusy] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [actionError, setActionError] = useState("");
+  const [showSpend, setShowSpend] = useState(false);
 
   // Prefill contextuel « Declarer un probleme » depuis la fiche d'un bien.
   useEffect(() => {
@@ -325,6 +330,7 @@ export function Maintenance() {
         currencyId: toId(form.currencyId) ?? null,
         assigneeId: toId(form.assigneeId) ?? null,
         description: form.description?.trim() || null,
+        defaultWorkCategory: form.defaultWorkCategory || null,
       };
       if (!payload.title || !payload.propertyId) throw new Error(t("Titre et bien obligatoires."));
       const wasNew = !form.id;
@@ -427,6 +433,8 @@ export function Maintenance() {
       const paid = form.paidTouched ? toMoney(form.amount) : planned;
       const payload = {
         type: form.type || "service",
+        // Poste explicite ; vide = le serveur applique le poste par defaut du ticket.
+        ...(form.workCategory ? { workCategory: form.workCategory } : {}),
         description: form.description?.trim(),
         plannedAmount: planned,
         amount: paid,
@@ -463,6 +471,7 @@ export function Maintenance() {
 
   if (loading) return <Loading />;
   if (error) return <ApiError error={error} onRetry={reloadAll} />;
+  if (showSpend) return <MaintenanceSpend onBack={() => setShowSpend(false)} />;
 
   return (
     <>
@@ -486,6 +495,7 @@ export function Maintenance() {
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("Ticket, unite, locataire...")} />
         </label>
         <button className="immo-btn" onClick={() => setViewAndStore("calendar")}><CalendarDays size={16} /> {t("Planning")}</button>
+        <button className="immo-btn" onClick={() => setShowSpend(true)}><CircleDollarSign size={16} /> {t("Dépenses par poste")}</button>
         <button className="immo-btn primary" onClick={() => setTicketModal({ ...emptyTicket, currencyId: currency.defaultCurrencyId || "" })}>
           <Plus size={16} /> {t("Ticket")}
         </button>
@@ -997,6 +1007,7 @@ function ticketToForm(ticket, defaultCurrencyId) {
     currencyId: ticket.currencyId || defaultCurrencyId || "",
     assigneeId: ticket.assigneeId ? String(ticket.assigneeId) : "",
     description: ticket.description || "",
+    defaultWorkCategory: ticket.defaultWorkCategory || "",
   };
 }
 
@@ -1050,6 +1061,7 @@ function TicketModal({ value, properties, units, currencyOptions, defaultCurrenc
             <DomusPropertySelect label={t("Priorite")} value={form.priority} onChange={(priority) => set({ priority })} options={[["low", t("Bas")], ["medium", t("Moyen")], ["high", t("Urgent")]]} />
             <DomusPropertySelect label={t("Statut")} value={form.status} onChange={(status) => set({ status })} options={[["open", t("Ouvert")], ["in_progress", t("En cours")], ["done", t("Resolu")]]} />
             <DomusPropertySelect label={t("Assigne a")} value={form.assigneeId} onChange={(assigneeId) => set({ assigneeId })} options={[["", t("— Non assigne —")], ...assigneeOptions]} />
+            <DomusPropertySelect label={t("Poste par défaut")} value={form.defaultWorkCategory} onChange={(defaultWorkCategory) => set({ defaultWorkCategory })} options={workCategoryOptions(t("— Aucun —"))} />
             <DomusPropertyField label={t("Date prevue")} type="date" value={form.scheduledDate} onChange={(scheduledDate) => set({ scheduledDate })} />
             <MoneyField label={t("Cout estime")} value={form.estimatedCost} currencyId={form.currencyId} currencyOptions={currencyOptions} onAmountChange={(estimatedCost) => set({ estimatedCost })} onCurrencyChange={(currencyId) => set({ currencyId })} />
           </div>
@@ -1489,12 +1501,14 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
               await reloadAll();
             }}
             onNotesChange={async (cost, notes) => { await api.updateMaintenanceCost(cost.id, { notes }); await reloadAll(); }}
+            onWorkCategoryChange={async (cost, workCategory) => { await api.updateMaintenanceCost(cost.id, { workCategory: workCategory || null }); await reloadAll(); }}
           />
         )}
         {mode !== "view" && (
           <FormSection icon={<Plus size={14} />} title={t("Nouveau cout")}>
             <div className="domus-property-form-grid">
               <DomusPropertySelect label={t("Type")} value={form.type} onChange={(type) => set({ type })} options={COST_TYPES()} />
+              <DomusPropertySelect label={t("Poste")} value={form.workCategory} onChange={(workCategory) => set({ workCategory })} options={workCategoryOptions(ticket.defaultWorkCategory ? tf(t("Par défaut ({poste})"), { poste: workCategoryLabel(ticket.defaultWorkCategory) }) : t("Non classé"))} />
               <DomusPropertySelect label={t("Paiement")} value={form.paymentMethod} onChange={(paymentMethod) => set({ paymentMethod })} options={[["cash", t("Cash")], ["bank", t("Banque")], ["mobile_money", t("Mobile money")], ["cheque", t("Cheque")]]} />
               <DomusPropertySelect label={t("Fournisseur")} value={form.supplierId} onChange={(supplierId) => {
                 const opt = supplierOptions.find(([id]) => id === supplierId);
@@ -1603,7 +1617,7 @@ function NotesEditor({ label, value, onChange }) {
 }
 
 // Fiche detail d'un cout (plein ecran sur mobile). Les cases a cocher s'enregistrent immediatement.
-function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayment, onEditPlanned, onDelete, onNotesChange }) {
+function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayment, onEditPlanned, onDelete, onNotesChange, onWorkCategoryChange }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const payments = Array.isArray(cost.payments) ? cost.payments : [];
@@ -1620,6 +1634,7 @@ function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayme
   };
   const rows = [
     [t("Type"), costTypeLabel(cost.type)],
+    [t("Poste"), workCategoryLabel(cost.workCategory)],
     [t("Date"), costDate(cost)],
     [t("Fournisseur"), cost.vendorName],
     [t("Intervenant"), cost.workerName],
@@ -1640,6 +1655,9 @@ function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayme
           <div><span>{t("Payé")}</span><b>{moneyExact(cost.paidAmount, sym)}</b></div>
           <div><span>{t("Reste")}</span><b>{moneyExact(cost.remainingAmount, sym)}</b></div>
         </div>
+        {!readOnly && onWorkCategoryChange && (
+          <DomusPropertySelect label={t("Changer le poste")} value={cost.workCategory || ""} onChange={(v) => run(() => onWorkCategoryChange(cost, v))} options={workCategoryOptions(t("Non classé"))} />
+        )}
         {conversion && <div className="mcost-sub">{conversion}{cost.exchangeRateDate ? ` (${compactDate(cost.exchangeRateDate)})` : ""}</div>}
         <h4 className="mcost-detail-title">{tf(t("Versements ({n})"), { n: payments.length })}</h4>
         {payments.length === 0 && <p className="muted">{t("Aucun versement.")}</p>}

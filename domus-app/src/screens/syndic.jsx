@@ -49,30 +49,95 @@ function Balances({ balances, fallbackSymbol = "" }) {
 // Defilement horizontal tactile pour les tableaux (jamais de flexWrap qui casse les colonnes).
 const Scroll = ({ children }) => <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>{children}</div>;
 
+const CATEGORY_LABEL = {
+  insurance: "Assurance", property_tax: "Taxe foncière", hoa: "Copropriété", maintenance_general: "Entretien", management_fee: "Frais de gestion",
+  security: "Gardiennage / sécurité", cleaning: "Nettoyage", legal_fees: "Frais juridiques", other: "Autre",
+};
+
+// Libelle lisible d'un mouvement : serveur (displayLabel), sinon note sans prefixe technique « [..] ».
+const movementLabel = (m) => m.displayLabel || String(m.note || "").replace(/^\s*\[[^\]]*\]\s*/, "").trim() || t(SOURCE_LABEL[m.sourceType] || m.sourceType);
+const fmtStamp = (v) => String(v || "").replace("T", " ").slice(0, 16);
+
+// Detail d'un mouvement : montant exact + devise, libelle complet, statut, auteur, origine (depense, paiement...).
+function MovementModal({ m, symbol, onClose }) {
+  const o = m.origin;
+  const active = m.status === "true";
+  const row = (k, v) => (v == null || v === "" ? null : <div key={k} className="immo-pay-row"><span>{k}</span><strong style={{ textAlign: "right", overflowWrap: "anywhere" }}>{v}</strong></div>);
+  const originTitle = !o ? null
+    : o.kind === "property_expense" ? `${t("Dépense Domus")} n° ${o.id}`
+    : o.kind === "maintenance_payment" ? `${t("Paiement maintenance")} n° ${o.id}`
+    : o.kind === "rent_payment" ? `${t("Paiement de loyer")} #${o.id}`
+    : `${t(SOURCE_LABEL[o.kind] || o.kind)} n° ${o.id}`;
+  return (
+    <Modal title={t("Détail du mouvement")} subtitle={active ? null : <span style={{ color: "#475569" }}>{t("Annulé")}</span>} onClose={onClose}>
+      <div className="domus-property-form">
+        <section className="domus-form-section">
+          <p style={{ margin: "0 0 8px", fontWeight: 600, overflowWrap: "anywhere" }}>{movementLabel(m)}</p>
+          {row(t("Date"), String(m.movementDate).slice(0, 10))}
+          {row(t("Nature"), t(SOURCE_LABEL[m.sourceType] || m.sourceType))}
+          {row(t("Montant"), `${m.direction === "credit" ? "+" : "−"} ${moneyExact(m.amount, symbol)}`)}
+          {row(t("Bien"), m.propertyName)}
+          {row(t("Moyen"), METHODS.find(([k]) => k === m.paymentMethod)?.[1] || m.paymentMethod)}
+          {m.cleanNote && m.cleanNote !== movementLabel(m) ? row(t("Note"), m.cleanNote) : null}
+          {row(t("Saisi par"), m.createdByName ? `${m.createdByName}${m.createdAt ? ` · ${fmtStamp(m.createdAt)}` : ""}` : fmtStamp(m.createdAt))}
+          {!active && row(t("Annulé par"), `${m.voidedByName || "—"}${m.voidedAt ? ` · ${fmtStamp(m.voidedAt)}` : ""}`)}
+          {!active && row(t("Motif d'annulation"), m.voidReason)}
+        </section>
+        {o && (
+          <section className="domus-form-section">
+            <h3 style={{ margin: "0 0 6px", fontSize: 14 }}>{originTitle}</h3>
+            {row(t("Description"), o.description)}
+            {row(t("Catégorie"), o.category ? t(CATEGORY_LABEL[o.category] || o.category) : null)}
+            {row(t("Date"), o.date ? String(o.date).slice(0, 10) : null)}
+            {row(t("Bien"), o.propertyName)}
+            {row(t("Fournisseur / bénéficiaire"), o.vendor)}
+            {row(t("Locataire"), o.tenantName ? `${o.tenantName}${o.unitName ? ` (${o.unitName})` : ""}` : null)}
+            {row(t("Remarques"), o.notes)}
+            {o.kind === "property_expense" && o.receiptUrl && (
+              <ProofButton className="immo-btn" style={TAP} path={`/property-expenses/${o.id}/receipt-file`} title={t("Justificatif")}>{t("Voir le justificatif")}</ProofButton>
+            )}
+          </section>
+        )}
+        <p className="muted" style={{ fontSize: 11, margin: "4px 0 0" }}>{t("Réf.")} #{m.id}{m.sourceId != null ? ` · ${m.sourceType}:${m.sourceId}` : ""}</p>
+      </div>
+    </Modal>
+  );
+}
+
 function Movements({ fund, currencySymbolOf }) {
   const { data, loading, error } = useApi(() => api.syndicFundMovements(fund.id, { limit: 50 }), [fund.id]);
+  const [sel, setSel] = useState(null);
   if (loading) return <Loading />;
   if (error) return <ApiError error={error} />;
   const rows = data?.data || [];
   if (!rows.length) return <p className="muted">{t("Aucun mouvement.")}</p>;
+  const open = (m) => setSel(m);
   return (
-    <Scroll>
-      <table className="tbl" style={{ width: "100%", minWidth: 460 }}>
-        <thead><tr><th>{t("Date")}</th><th>{t("Nature")}</th><th>{t("Note")}</th><th className="r">{t("Montant")}</th></tr></thead>
-        <tbody>
-          {rows.map((m) => (
-            <tr key={m.id} style={{ opacity: m.status === "true" ? 1 : 0.5 }}>
-              <td>{String(m.movementDate).slice(0, 10)}</td>
-              <td>{t(SOURCE_LABEL[m.sourceType] || m.sourceType)}{m.status === "true" ? "" : ` (${t("annulé")})`}</td>
-              <td style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.note || ""}</td>
-              <td className="r" style={{ fontWeight: 700, color: m.direction === "credit" ? "#15803d" : "#b91c1c" }}>
-                {m.direction === "credit" ? "+" : "−"} {moneyExact(m.amount, currencySymbolOf(m.currencyId))}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Scroll>
+    <>
+      <Scroll>
+        <table className="tbl" style={{ width: "100%", minWidth: 460 }}>
+          <thead><tr><th>{t("Date")}</th><th>{t("Nature")}</th><th>{t("Note")}</th><th className="r">{t("Montant")}</th></tr></thead>
+          <tbody>
+            {rows.map((m) => (
+              <tr key={m.id} role="button" tabIndex={0} aria-label={`${t("Voir le détail")} : ${movementLabel(m)}`}
+                onClick={() => open(m)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(m); } }}
+                style={{ opacity: m.status === "true" ? 1 : 0.5, cursor: "pointer", height: 48 }}>
+                <td>{String(m.movementDate).slice(0, 10)}</td>
+                <td>{t(SOURCE_LABEL[m.sourceType] || m.sourceType)}{m.status === "true" ? "" : ` (${t("annulé")})`}</td>
+                <td style={{ minWidth: 180, maxWidth: 280 }}>
+                  <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{movementLabel(m)}</span>
+                </td>
+                <td className="r" style={{ fontWeight: 700, color: m.direction === "credit" ? "#15803d" : "#b91c1c" }}>
+                  {m.direction === "credit" ? "+" : "−"} {moneyExact(m.amount, currencySymbolOf(m.currencyId))}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Scroll>
+      {sel && <MovementModal m={sel} symbol={currencySymbolOf(sel.currencyId)} onClose={() => setSel(null)} />}
+    </>
   );
 }
 

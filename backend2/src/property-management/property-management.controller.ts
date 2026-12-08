@@ -1430,6 +1430,24 @@ export class PropertyManagementController {
     return this.propertyManagementService.listMaintenance(orgId);
   }
 
+  // Declaree AVANT maintenance/:id (ParseIntPipe).
+  @ApiOperation({ summary: "Depenses de maintenance par devise > bien > poste (versements actifs)" })
+  @Permissions("readAll-maintenance-cost")
+  @Get("maintenance/spend-by-category")
+  maintenanceSpendByCategory(
+    @CurrentOrg() orgId: number,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("propertyId") propertyId?: string,
+    @Query("fundId") fundId?: string,
+  ) {
+    const iso = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
+    const num = (v?: string) => (v && Number(v) > 0 ? Math.trunc(Number(v)) : undefined);
+    return this.propertyManagementService.maintenanceSpendByCategory(orgId, {
+      from: iso(from), to: iso(to), propertyId: num(propertyId), fundId: num(fundId),
+    });
+  }
+
   @ApiOperation({ summary: "Get single maintenance request by ID" })
   @ApiParam({ name: "id", type: Number })
   @Permissions("readSingle-maintenance")

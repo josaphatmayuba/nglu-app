@@ -9,6 +9,9 @@
     // picomatch <= 4.0.7 (GHSA-fc5q-39xc-vjpf, ReDoS extglob) : avis elargi le 2026-11-18, AUCUNE version corrigee publiee.
     // Outillage seulement (vite/tinyglobby/rollup/workbox, jest, @nestjs/cli/schematics), jamais importe dans src/,
     // motifs glob ecrits par nous, jamais fournis par un utilisateur. A retirer des qu'une version corrigee sort.
-    "GHSA-fc5q-39xc-vjpf"
+    "GHSA-fc5q-39xc-vjpf",
+    // glob (GHSA-c6wh-w8c3-cv3g) : CLI de glob seulement, via l'outillage de build/test ; jamais importe dans src/,
+    // aucune entree utilisateur. Exception acceptee par le proprietaire le 2026-12-08. A retirer quand les parents montent glob.
+    "GHSA-c6wh-w8c3-cv3g"
   ]
 }

@@ -496,7 +496,7 @@ function GlobalSearch({ lang }) {
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: "min(620px, 100%)", maxHeight: "70vh", display: "flex", flexDirection: "column",
+          width: "min(620px, 100%)", maxHeight: "70dvh", display: "flex", flexDirection: "column",
           background: "var(--paper)", border: "1px solid var(--border-2)", borderRadius: 16,
           boxShadow: "0 24px 70px -20px rgba(14,36,24,0.55)", overflow: "hidden",
         }}

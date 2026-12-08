@@ -92,6 +92,7 @@ export class BatiproStatementService {
         materials_total: Number(materials),
         fees_paid: feeList.reduce((t, f) => t + Number(f.paid || 0), 0),
         fees_remaining: feeList.length ? feeList.reduce((t, f) => t + Number(f.remaining || 0), 0) : null,
+        fees_overpaid: feeList.length ? feeList.reduce((t, f) => t + Number(f.overpaid || 0), 0) : null,
         currency_code: summary?.currency_code ?? (full as any).currency_code ?? null,
       },
     };

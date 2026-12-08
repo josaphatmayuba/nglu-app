@@ -36,16 +36,17 @@ import {
   projects,
   realEstateProperties,
   realEstateUnits,
+  accounts,
   subAccounts,
   supplierTags,
   suppliers,
-  transactionTypeRules,
 } from "../database/schema";
 import type { Database } from "../database/types";
 import { readOrgAppSetting } from "../app-settings/org-app-setting";
 import { LedgerService } from "../ledger/ledger.service";
 import { TreasuryResolver } from "../ledger/treasury-resolver";
-import { TreasuryService } from "../ledger/treasury.service";
+import { TreasuryService, decimalToCents } from "../ledger/treasury.service";
+import { ADVANCE_SOURCE_MODULES, centsToDecimal, computeAdvancedByCaisse, defaultSourceKey, ensureProjectFundAccount, parsePaymentSource, type AdvanceLine } from "./project-account";
 import { ProjectsService } from "../projects/projects.service";
 import { ObjectStorageService } from "../property-management/object-storage.service";
 import { BatiproOwnerNotifier } from "./batipro-owner-notifier.service";
@@ -127,6 +128,134 @@ export class BatiproService {
   private async cashRouteOverrides(orgId: number): Promise<{ accountOverrides?: Record<string, number> }> {
     const routed = await this.treasury.findRoute(orgId, "batipro", "cash");
     return routed != null ? { accountOverrides: { cash: routed } } : {};
+  }
+
+
+  // ── Compte reserve par chantier + compte source des paiements ─────────────
+  private ensureProjectAccount(projectId: number, orgId: number) {
+    return ensureProjectFundAccount(this.db, orgId, projectId);
+  }
+
+  /** Solde (debit - credit) d'un compte par devise d'ecriture, en centimes exacts. */
+  private async accountBalancesByCurrency(orgId: number, accountId: number) {
+    const rows = await this.db
+      .select({
+        currencyId: journalEntries.currencyId,
+        currencyCode: currencies.currencyCode,
+        debit: sql<string>`coalesce(sum(case when ${journalEntryLines.side} = 'DEBIT' then ${journalEntryLines.amount} else 0 end), 0)`,
+        credit: sql<string>`coalesce(sum(case when ${journalEntryLines.side} = 'CREDIT' then ${journalEntryLines.amount} else 0 end), 0)`,
+      })
+      .from(journalEntryLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+      .leftJoin(currencies, eq(currencies.id, journalEntries.currencyId))
+      .where(and(eq(journalEntryLines.organizationId, orgId), eq(journalEntries.organizationId, orgId), eq(journalEntryLines.accountId, accountId)))
+      .groupBy(journalEntries.currencyId, currencies.currencyCode);
+    return rows.map((r) => ({
+      currencyId: r.currencyId != null ? Number(r.currencyId) : null,
+      currencyCode: r.currencyCode ?? null,
+      balanceCents: decimalToCents(r.debit) - decimalToCents(r.credit),
+    }));
+  }
+
+  /**
+   * Compte source d'un paiement : absent = comportement historique (caisse BatiPro routee, sinon Cash) ;
+   * project_fund = compte reserve du chantier (cree si absent) ; treasury:cash = idem historique ;
+   * treasury:bank|mobile_money = compte par defaut ; treasury:<id> = sous-caisse existante (jamais le compte d'un autre chantier).
+   * Seul le compte choisi est credite ; le paiement garde la dimension du chantier.
+   */
+  private async resolvePaymentSourceOverrides(projectId: number, orgId: number, raw?: string | null): Promise<{ accountOverrides?: Record<string, number> }> {
+    const choice = parsePaymentSource(raw);
+    if (!choice || (choice.kind === "treasury" && choice.method === "cash")) return this.cashRouteOverrides(orgId);
+    if (choice.kind === "project_fund") return { accountOverrides: { cash: await this.ensureProjectAccount(projectId, orgId) } };
+    if (choice.kind === "treasury") return { accountOverrides: { cash: await this.treasury.resolveByName(orgId, choice.method) } };
+    if (!this.treasuryService || !(await this.treasuryService.isTreasuryAccount(orgId, choice.accountId))) {
+      throw new BadRequestException("Compte de tresorerie source inconnu pour cette organisation.");
+    }
+    const [row] = await this.db.select({ name: subAccounts.name }).from(subAccounts).where(and(eq(subAccounts.id, choice.accountId), eq(subAccounts.organizationId, orgId))).limit(1);
+    const [proj] = await this.db.select({ fundAccountId: batiproProjects.fundAccountId }).from(batiproProjects).where(and(eq(batiproProjects.id, projectId), eq(batiproProjects.organizationId, orgId))).limit(1);
+    if (/^caisse chantier /i.test(String(row?.name ?? "")) && Number(proj?.fundAccountId) !== choice.accountId) {
+      throw new BadRequestException("Ce compte est reserve a un autre chantier.");
+    }
+    return { accountOverrides: { cash: choice.accountId } };
+  }
+
+  /** Options de compte source d'un paiement chantier : compte chantier, Caisse (routee BatiPro si elle existe), Banque, Mobile money, sous-caisses. */
+  async projectPaymentSources(projectId: number, orgId: number, scope: BatiproProjectScope) {
+    await this.assertProjectInScope(projectId, orgId, scope);
+    const project = await this.getProject(projectId, orgId);
+    const fundAccountId = project.fundAccountId != null ? Number(project.fundAccountId) : null;
+    const num = (b: { balance: string; currencyId: number | null; currencyCode: string | null }) => ({ currencyId: b.currencyId, currencyCode: b.currencyCode, balance: Number(b.balance) });
+    const fundBalances = fundAccountId != null ? await this.accountBalancesByCurrency(orgId, fundAccountId) : [];
+    const treasuryRows = this.treasuryService ? await this.treasuryService.listTreasuryAccounts(orgId) : [];
+    const routedId = await this.treasury.findRoute(orgId, "batipro", "cash");
+    const balOf = (acc?: { balances: any[] }) => (acc?.balances ?? []).map((b: any) => num({ balance: b.balance, currencyId: b.currencyId, currencyCode: b.currencyCode }));
+    const cashAcc = routedId != null ? treasuryRows.find((a) => a.id === routedId) : treasuryRows.find((a) => a.kind === "cash_central");
+    const options: any[] = [
+      {
+        key: "project_fund", type: "project_fund", accountId: fundAccountId,
+        label: `Compte chantier - ${project.name}`,
+        balances: fundBalances.map((b) => ({ currencyId: b.currencyId, currencyCode: b.currencyCode, balance: Number(centsToDecimal(b.balanceCents)) })),
+      },
+      { key: "treasury:cash", type: "treasury", method: "cash", accountId: cashAcc?.id ?? null, label: routedId != null && cashAcc ? cashAcc.name : "Caisse (espèces)", balances: balOf(cashAcc) },
+      { key: "treasury:bank", type: "treasury", method: "bank", label: "Banque", balances: balOf(treasuryRows.find((a) => a.kind === "bank")) },
+      { key: "treasury:mobile_money", type: "treasury", method: "mobile_money", label: "Mobile money", balances: balOf(treasuryRows.find((a) => a.kind === "mobile_money")) },
+    ];
+    for (const a of treasuryRows) {
+      if (a.kind !== "cash_sub" || a.id === routedId || a.id === fundAccountId || /^caisse chantier /i.test(a.name)) continue;
+      options.push({ key: `treasury:${a.id}`, type: "treasury", method: "cash", accountId: a.id, label: a.name, balances: balOf(a) });
+    }
+    return {
+      defaultKey: defaultSourceKey(fundAccountId != null, fundBalances, project.currencyId ?? null),
+      projectCurrencyId: project.currencyId ?? null,
+      options,
+    };
+  }
+
+  /**
+   * Compte chantier : solde par devise (ledger) et "Avance par la Caisse" (sorties nettes des caisses generales
+   * pour les ecritures du chantier, extournes et couvertures de reprise comprises). Vide tant que le chantier n'a pas de compte.
+   */
+  private async projectAccountSummary(projectId: number, orgId: number, fundAccountId: number | null | undefined) {
+    if (fundAccountId == null) return { has_account: false, account_id: null, balances: [], advanced_by_caisse: [], advanced_lines: [] };
+    const codes = await this.currencyCodeMap();
+    const accountId = Number(fundAccountId);
+    const balances = (await this.accountBalancesByCurrency(orgId, accountId)).map((b) => ({
+      currency_id: b.currencyId, currency_code: b.currencyId != null ? codes.get(b.currencyId) ?? b.currencyCode : null, balance: Number(centsToDecimal(b.balanceCents)),
+    }));
+    const analyticProjectId = await this.resolveAnalyticProjectId(projectId, orgId);
+    let advanced: ReturnType<typeof computeAdvancedByCaisse> = { totals: [], detail: [] };
+    if (analyticProjectId != null) {
+      const rows = await this.db
+        .select({
+          entryId: journalEntries.id, date: journalEntries.date, label: journalEntries.particulars, currencyId: journalEntries.currencyId,
+          accountId: journalEntryLines.accountId, accountName: subAccounts.name, rootName: accounts.name, side: journalEntryLines.side, amount: journalEntryLines.amount,
+        })
+        .from(journalEntryLines)
+        .innerJoin(journalEntries, eq(journalEntries.id, journalEntryLines.entryId))
+        .innerJoin(subAccounts, eq(subAccounts.id, journalEntryLines.accountId))
+        .leftJoin(accounts, eq(accounts.id, subAccounts.accountId))
+        .where(and(
+          eq(journalEntryLines.organizationId, orgId),
+          eq(journalEntries.organizationId, orgId),
+          eq(journalEntryLines.projectId, analyticProjectId),
+          inArray(journalEntries.sourceModule, [...ADVANCE_SOURCE_MODULES]),
+        ))
+        .orderBy(asc(journalEntries.date), asc(journalEntries.id));
+      const lines: AdvanceLine[] = rows.map((r) => ({
+        entryId: Number(r.entryId), date: (r.date instanceof Date ? r.date.toISOString() : String(r.date)).slice(0, 10), label: String(r.label ?? ""),
+        currencyId: r.currencyId != null ? Number(r.currencyId) : null, accountId: Number(r.accountId), accountName: String(r.accountName ?? ""),
+        rootName: r.rootName ?? null, side: String(r.side), amount: r.amount,
+      }));
+      advanced = computeAdvancedByCaisse(lines, accountId);
+    }
+    const label = (id: number | null) => (id != null ? codes.get(id) ?? null : null);
+    return {
+      has_account: true,
+      account_id: accountId,
+      balances,
+      advanced_by_caisse: advanced.totals.map((t) => ({ currency_id: t.currencyId, currency_code: label(t.currencyId), amount: Number(centsToDecimal(t.cents)) })),
+      advanced_lines: advanced.detail.map((d) => ({ ...d, currency_code: label(d.currency_id), amount: Number(d.amount) })),
+    };
   }
 
   // Resout le project_id du REGISTRE PARTAGE `projects` correspondant a un
@@ -4075,6 +4204,8 @@ export class BatiproService {
       funds_received: fundsProjectCurrency?.received ?? 0,
       funds_available: fundsProjectCurrency?.available ?? 0,
       funds_shortfall: fundsProjectCurrency?.shortfall ?? 0,
+      // Compte reserve du chantier : solde par devise (ledger) + avance par la Caisse generale.
+      funds_account: await this.projectAccountSummary(projectId, orgId, project.fundAccountId),
     };
   }
 
@@ -4686,11 +4817,11 @@ export class BatiproService {
   // (deja fait une fois par postPurchaseToLedger sur le BC parent) — seul le
   // REGLEMENT (avance/paiement) passe par le ledger ici, exactement comme pour
   // un paiement direct sur BC.
-  async recordPayment(invoiceDocumentId: number, amount: number, orgId: number, userId?: number, fxRate?: number) {
+  async recordPayment(invoiceDocumentId: number, amount: number, orgId: number, userId?: number, fxRate?: number, source?: string) {
     const invoice = await this.getDocument(invoiceDocumentId, orgId);
     // Depense directe : branche dediee, JAMAIS la branche "avance fournisseur".
     const isExpense = invoice.type === "expense";
-    if (isExpense) return this.recordExpensePayment(invoice, amount, orgId, userId, fxRate);
+    if (isExpense) return this.recordExpensePayment(invoice, amount, orgId, userId, fxRate, source);
     const isPurchaseOrder = invoice.type === "purchase_order";
     const isSupplierInvoice = invoice.type === "invoice" && invoice.direction === "inbound";
     if (!isPurchaseOrder && !isSupplierInvoice && invoice.type !== "invoice") {
@@ -4703,6 +4834,8 @@ export class BatiproService {
     if (invoice.status === "cancelled") throw new BadRequestException(`${docLabel} annule(e) : aucun paiement possible.`);
     if (invoice.status === "draft") throw new BadRequestException(`Emettez ${isPurchaseOrder ? "le bon de commande" : "la facture"} avant d'enregistrer un paiement.`);
     if (!(amount > 0)) throw new BadRequestException("Le montant du paiement doit etre strictement positif.");
+    // Compte source valide AVANT toute ecriture (absent = comportement historique : caisse BatiPro / Cash).
+    const sourceOverrides = isSupplierSettlement ? await this.resolvePaymentSourceOverrides(invoice.projectId, orgId, source) : {};
 
     const totalTtc = Number(invoice.totalTtc ?? 0);
     const alreadyPaid = Number(invoice.paidAmount ?? 0);
@@ -4779,7 +4912,7 @@ export class BatiproService {
                 cash: amount,
               },
               dimensions: { projectId: analyticProjectId },
-              ...(await this.cashRouteOverrides(orgId)),
+              ...sourceOverrides,
             }
           : {
               type: "batipro_supplier_payment",
@@ -4795,7 +4928,7 @@ export class BatiproService {
                 cash: amount,
               },
               dimensions: { projectId: analyticProjectId },
-              ...(await this.cashRouteOverrides(orgId)),
+              ...sourceOverrides,
             },
         orgId,
         userId,
@@ -4995,6 +5128,7 @@ export class BatiproService {
     orgId: number,
     userId?: number,
     fxRate?: number,
+    source?: string,
   ) {
     const id = Number(doc.id);
     if (typeof amount !== "number" || !Number.isFinite(amount) || !(amount > 0)) {
@@ -5004,6 +5138,7 @@ export class BatiproService {
     if (doc.direction !== "outbound") throw new BadRequestException("Depense invalide : direction inattendue.");
     if (doc.status === "cancelled" || doc.cancelledAt) throw new BadRequestException("Depense annulee : aucun paiement possible.");
     this.assertSingleCurrencyForLedger(doc);
+    const sourceOverrides = await this.resolvePaymentSourceOverrides(doc.projectId, orgId, source);
     const amountC = toCents(amount);
     if (amountC > toCents(doc.totalTtc) - toCents(doc.paidAmount)) {
       throw new BadRequestException(`Le reglement (${this.centsStr(amountC)}) depasse le solde de la depense (${this.centsStr(toCents(doc.totalTtc) - toCents(doc.paidAmount))}).`);
@@ -5078,7 +5213,7 @@ export class BatiproService {
           ...(paymentRate != null ? { exchangeRate: fxRateToNumber(paymentRate) } : {}),
           amountsByRole: { payable: fromCents(amountC), cash: fromCents(amountC) },
           dimensions: { projectId: analyticProjectId },
-          ...(await this.cashRouteOverrides(orgId)),
+          ...sourceOverrides,
         },
         orgId,
         userId,
@@ -6092,7 +6227,8 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
     await this.syncApprovedFundingEntries(rows, orgId);
     const spendDocs = (await this.loadSpendDocs(orgId, [projectId])).get(projectId) ?? [];
     const summary = buildFundsSummary(rows, spendDocs, project.currencyId ?? null, await this.currencyCodeMap());
-    return { funds: rows.map((r) => this.mapFund(r)), summary_by_currency: summary };
+    const account = await this.projectAccountSummary(projectId, orgId, project.fundAccountId);
+    return { funds: rows.map((r) => this.mapFund(r)), summary_by_currency: summary, account };
   }
 
   // Releve des transactions du chantier (lecture seule). Solde final == funds_available
@@ -6184,7 +6320,8 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
       })),
       docs: statementDocs,
     }, filter);
-    return { project_id: projectId, ...result };
+    const account = await this.projectAccountSummary(projectId, orgId, project.fundAccountId);
+    return { project_id: projectId, ...result, account };
   }
 
   async createProjectFund(projectId: number, input: CreateBatiproFundDto, orgId: number, userId: number | undefined, scope: BatiproProjectScope) {
@@ -6223,30 +6360,18 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
     let result: { id: number; deferred?: boolean };
     try {
       const analyticProjectId = await this.resolveAnalyticProjectId(projectId, orgId);
-      // Sous-caisse : l'encaissement en especes va dans la caisse BatiPro si une route existe ; un
-      // transfert depuis une caisse existante remplace la contrepartie (apport) par ce compte de tresorerie.
+      // Compte reserve du chantier : l'apport y est credite a la place de la caisse generale (Debit compte
+      // chantier / Credit Avances clients ou Compte courant associe). Un transfert depuis une caisse existante
+      // remplace la contrepartie (apport) par ce compte de tresorerie.
       const accountOverrides: Record<string, number> = {};
-      if (input.payment_method === "cash") {
-        const routed = await this.treasury.findRoute(orgId, "batipro", "cash");
-        if (routed != null) accountOverrides.cash = routed;
-      }
+      const fundAccountId = await this.ensureProjectAccount(projectId, orgId);
+      accountOverrides[input.payment_method] = fundAccountId;
       if (input.source_treasury_account_id != null) {
         const sourceId = Number(input.source_treasury_account_id);
         if (!this.treasuryService || !(await this.treasuryService.isTreasuryAccount(orgId, sourceId))) {
           throw new BadRequestException("Compte de tresorerie source inconnu pour cette organisation.");
         }
-        const [destRule] = await this.db
-          .select({ accountId: transactionTypeRules.accountId })
-          .from(transactionTypeRules)
-          .where(and(
-            eq(transactionTypeRules.organizationId, orgId),
-            eq(transactionTypeRules.type, "batipro_project_funding"),
-            eq(transactionTypeRules.role, input.payment_method),
-            eq(transactionTypeRules.isActive, 1),
-          ))
-          .limit(1);
-        const destId = accountOverrides[input.payment_method] ?? (destRule ? Number(destRule.accountId) : null);
-        if (destId === sourceId) throw new BadRequestException("La caisse source et la caisse de destination doivent etre differentes.");
+        if (fundAccountId === sourceId) throw new BadRequestException("La caisse source et la caisse de destination doivent etre differentes.");
         accountOverrides[fundingNature] = sourceId;
       }
       result = await this.ledger.postByRules(
@@ -6261,7 +6386,7 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
           currencyId: currency.id,
           amountsByRole: { [input.payment_method]: Number(amountStr), [fundingNature]: Number(amountStr) },
           dimensions: { projectId: analyticProjectId },
-          ...(Object.keys(accountOverrides).length ? { accountOverrides } : {}),
+          accountOverrides,
         },
         orgId,
         userId,

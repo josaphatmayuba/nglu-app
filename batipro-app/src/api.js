@@ -256,11 +256,12 @@ export const api = {
   ocrScanDocument: (projectId, file) => { const fd = new FormData(); fd.append("scan", file); return uploadForm(`/projects/${projectId}/documents/ocr-scan`, fd); },
   // Bons de commande (Phase 2) : reutilise les endpoints /documents generiques (type=purchase_order)
   // Fonds du chantier (versements recus)
-  projectStatement: (projectId, { from, to, category } = {}) => {
+  projectStatement: (projectId, { from, to, category, showCancelled } = {}) => {
     const qs = new URLSearchParams();
     if (from) qs.set("from", from);
     if (to) qs.set("to", to);
     if (category) qs.set("category", category);
+    if (showCancelled) qs.set("show_cancelled", "1");
     const q = qs.toString();
     return jsonFetch(`/projects/${projectId}/statement${q ? `?${q}` : ""}`);
   },
@@ -279,7 +280,8 @@ export const api = {
   issueInvoice: (id) => jsonFetch(`/documents/${id}/issue`, { method: "POST", body: "{}" }),
   // fxRate (1 devise chantier = fxRate devise document) : obligatoire si le document est dans une autre devise que le chantier.
   cancelDocumentPayment: (id, reason) => jsonFetch(`/documents/${id}/payment/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
-  recordPayment: (id, amount, fxRate) => jsonFetch(`/documents/${id}/payment`, { method: "POST", body: JSON.stringify({ amount, ...(fxRate != null ? { fx_rate: fxRate } : {}) }) }),
+  recordPayment: (id, amount, fxRate, source) => jsonFetch(`/documents/${id}/payment`, { method: "POST", body: JSON.stringify({ amount, ...(fxRate != null ? { fx_rate: fxRate } : {}), ...(source ? { source } : {}) }) }),
+  projectPaymentSources: (projectId) => jsonFetch(`/projects/${projectId}/payment-sources`),
   // Taux fige par document (multi-devise) : fixe/corrige le taux ; paid_fx_rate = reprise d'un BC deja regle.
   setDocumentFxRate: (id, b) => jsonFetch(`/documents/${id}/fx-rate`, { method: "PATCH", body: JSON.stringify(b || {}) }),
   setDocumentCurrencyRates: (id, b) => jsonFetch(`/documents/${id}/currency-rates`, { method: "PATCH", body: JSON.stringify(b || {}) }),
@@ -370,11 +372,12 @@ export const publicDocApi = {
 };
 
 // Suivi financier public (proprietaire) : aucun JWT, autorisation = token opaque.
-const stmtQuery = ({ from, to, category } = {}) => {
+const stmtQuery = ({ from, to, category, showCancelled } = {}) => {
   const qs = new URLSearchParams();
   if (from) qs.set("from", from);
   if (to) qs.set("to", to);
   if (category) qs.set("category", category);
+  if (showCancelled) qs.set("show_cancelled", "1");
   const q = qs.toString();
   return q ? `?${q}` : "";
 };

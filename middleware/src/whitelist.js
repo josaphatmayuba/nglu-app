@@ -145,6 +145,7 @@ module.exports = [
   { method: '*',    prefix: '/discussions',                    auth: true  },
   { method: '*',    prefix: '/chat',                           auth: true  },
   { method: '*',    prefix: '/farmos',                         auth: true  },
+  { method: 'GET',  prefix: '/batipro/projects',              auth: true  }, // .../:id/payment-sources (compte source des paiements)
   { method: '*',    prefix: '/batipro',                       auth: true  },
   // SCRUM-296 : menu + commande QR consultes sans compte par le client final
   // (scan de table). Meme pattern que /batipro/public plus haut : entree

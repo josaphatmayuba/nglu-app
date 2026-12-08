@@ -30,6 +30,8 @@ export type FeeBlock = {
   due: number;
   paid: number;
   remaining: number;
+  // Paye au-dela du du (avance a deduire des prochains honoraires) ; 0 sinon.
+  overpaid: number;
   currency_id: number | null;
 };
 
@@ -68,6 +70,7 @@ export function computeSubcontractorFees(
       due,
       paid,
       remaining: Math.max(due - paid, 0),
+      overpaid: Math.max(paid - due, 0),
       currency_id: s.currencyId ?? null,
     };
   });

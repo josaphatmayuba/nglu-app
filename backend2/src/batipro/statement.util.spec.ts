@@ -33,10 +33,22 @@ describe("statement.util", () => {
     expect(s.final_balance).toBe(available(funds, docs));
   });
 
-  it("fonds annule : 2 lignes (entree puis annulation), solde == funds_available", () => {
+  it("fonds annule masque par defaut : 1 seule ligne d apport, meme solde, compteur", () => {
     const funds = [fund({ id: 1, amount: 500 }), fund({ id: 2, amount: 300, isActive: 0, cancelledAt: "2026-01-08" })];
     const docs = [doc({ id: 1, paidAmount: 100 })];
     const s = run(funds, docs);
+    expect(s.lines.filter((l) => l.category.startsWith("funding"))).toHaveLength(1);
+    expect(s.cancelled_funds_hidden).toBe(1);
+    expect(s.totals.entries).toBe(500);
+    expect(s.final_balance).toBe(400);
+    expect(s.final_balance).toBe(available(funds, docs));
+  });
+
+  it("fonds annule affiche sur demande : 2 lignes (entree puis annulation), solde == funds_available", () => {
+    const funds = [fund({ id: 1, amount: 500 }), fund({ id: 2, amount: 300, isActive: 0, cancelledAt: "2026-01-08" })];
+    const docs = [doc({ id: 1, paidAmount: 100 })];
+    const s = buildStatement({ projectCurrencyId: USD, currencyCodeById: codes, funds, docs }, { showCancelled: true });
+    expect(s.cancelled_funds_hidden).toBe(0);
     expect(s.lines.filter((l) => l.category.startsWith("funding"))).toHaveLength(3);
     expect(s.lines.find((l) => l.status === "cancelled")?.exit).toBe(300);
     expect(s.final_balance).toBe(400);
