@@ -9,6 +9,7 @@ import ShortLink from "./ShortLink.jsx";
 import { bootstrapAuth } from "./auth.jsx";
 import { mountVersionBadge } from "./version-badge.js";
 import "./styles.css";
+import "./modal-a11y.js";
 
 // Portail sous-traitant public (sans compte) : /batipro/public/submit/:token.
 // Detecte avant tout bootstrap auth (aucun JWT requis sur cette page).
