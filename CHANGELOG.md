@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **fix(batipro): honoraires payes en trop affiches (v3.298.14).** Le reste a payer etait plafonne a 0 : quand l ingenieur a recu plus que son % des materiaux, l apercu et le releve affichent « Paye en trop (honoraires) » (`overpaid` / `fees_overpaid`).
 - **chore(deps): dompurify 3.5.1 (hr-app, frontend) + vitest 4.1.12 (frontend) (v3.298.13).** Corrige les avis GHSA-hrxw-jjj6-2g2j / GHSA-qm7q-q8h9-jg8q (dompurify) et GHSA-82fw / GHSA-qxg6 (vitest) qui bloquaient le deploy dev HR et CRM.
 - **fix(domus): boutons des fenetres immo-modal (Confirmer le paiement...) a 44 px (v3.298.12).**
 - **fix(crm): ModalUi - dvh, role dialog, Echap, focus rendu, bouton fermer 44px (v3.298.11).**

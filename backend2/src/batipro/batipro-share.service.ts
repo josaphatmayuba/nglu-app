@@ -480,6 +480,7 @@ export class BatiproShareService {
           due: f.due,
           paid: f.paid,
           remaining: f.remaining,
+          overpaid: f.overpaid ?? 0,
           ...curOut(f.currency_id),
           payments,
         };

@@ -167,7 +167,9 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
             <>
               <div className="card stmt-kpi"><span className="muted">Matériaux achetés</span><strong>{amt(data.kpis?.materials_total ?? 0, data.kpis?.currency_code || cur)}</strong></div>
               <div className="card stmt-kpi"><span className="muted">Honoraires payés</span><strong>{amt(data.kpis?.fees_paid ?? 0, data.kpis?.currency_code || cur)}</strong></div>
-              <div className="card stmt-kpi"><span className="muted">Reste à payer (honoraires)</span><strong>{data.kpis?.fees_remaining == null ? "Non configuré" : amt(data.kpis.fees_remaining, data.kpis?.currency_code || cur)}</strong></div>
+              {Number(data.kpis?.fees_overpaid || 0) > 0
+                ? <div className="card stmt-kpi"><span className="muted">Payé en trop (honoraires)</span><strong className="sov-over">{amt(data.kpis.fees_overpaid, data.kpis?.currency_code || cur)}</strong></div>
+                : <div className="card stmt-kpi"><span className="muted">Reste à payer (honoraires)</span><strong>{data.kpis?.fees_remaining == null ? "Non configuré" : amt(data.kpis.fees_remaining, data.kpis?.currency_code || cur)}</strong></div>}
             </>
           )}
           {!hideBalance && <div className="card stmt-kpi"><span className="muted">Solde final</span><strong>{amt(data.final_balance ?? data.closing_balance, cur)}</strong></div>}

@@ -66,8 +66,8 @@ describe("BatiproStatementService", () => {
   it("ingenieur : kpis materiaux / honoraires payes / reste, sans champ interdit", async () => {
     const { svc } = setup([[linkRow()], [{ id: 5 }]]);
     const res: any = await svc.getEngineerStatement("a-long-token-value-123456", {});
-    expect(res.kpis).toEqual({ materials_total: 3165.25, fees_paid: 750, fees_remaining: 85.575, currency_code: "USD" });
-    expect(Object.keys(res.kpis).sort()).toEqual(["currency_code", "fees_paid", "fees_remaining", "materials_total"]);
+    expect(res.kpis).toEqual({ materials_total: 3165.25, fees_paid: 750, fees_remaining: 85.575, fees_overpaid: 0, currency_code: "USD" });
+    expect(Object.keys(res.kpis).sort()).toEqual(["currency_code", "fees_overpaid", "fees_paid", "fees_remaining", "materials_total"]);
     for (const k of ["entry", "balance", "opening_balance", "closing_balance", "final_balance", "funds"]) expect(res).not.toHaveProperty(k);
     expect(res.totals).not.toHaveProperty("entries");
     expect(JSON.stringify(res)).not.toContain("99999");
@@ -77,7 +77,7 @@ describe("BatiproStatementService", () => {
     const { svc, batipro } = setup([[linkRow()], [{ id: 5 }]]);
     batipro.projectBudgetSummary.mockResolvedValueOnce({ currency_code: "USD", spent_by_nature: [], fees: [] });
     const res: any = await svc.getEngineerStatement("a-long-token-value-123456", {});
-    expect(res.kpis).toEqual({ materials_total: 0, fees_paid: 0, fees_remaining: null, currency_code: "USD" });
+    expect(res.kpis).toEqual({ materials_total: 0, fees_paid: 0, fees_remaining: null, fees_overpaid: null, currency_code: "USD" });
   });
 
   it("ingenieur : filtre categorie funding ne renvoie rien", async () => {

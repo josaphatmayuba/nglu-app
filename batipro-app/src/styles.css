@@ -453,6 +453,7 @@ table.bp td .danger-txt { color: var(--rose-600); }
 .sov-line > span { min-width: 0; overflow-wrap: anywhere; }
 .sov-line + .sov-line { border-top: 1px dashed var(--line, #ece6dd); }
 .sov-due { color: var(--amber-700, #b45309); }
+.sov-over { color: var(--red-700, #b91c1c); }
 .sov-prog { height: 10px; border-radius: 5px; background: var(--sov-track); overflow: hidden; margin: 10px 0 4px; }
 .sov-prog i { display: block; height: 100%; background: var(--sov-c-hon); }
 .sov-details summary { cursor: pointer; color: var(--ink-500, #64748b); font-size: 13px; min-height: 44px; display: flex; align-items: center; }
