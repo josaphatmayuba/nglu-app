@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **chore(deps): dompurify 3.5.1 (hr-app, frontend) + vitest 4.1.12 (frontend) (v3.298.13).** Corrige les avis GHSA-hrxw-jjj6-2g2j / GHSA-qm7q-q8h9-jg8q (dompurify) et GHSA-82fw / GHSA-qxg6 (vitest) qui bloquaient le deploy dev HR et CRM.
 - **fix(domus): boutons des fenetres immo-modal (Confirmer le paiement...) a 44 px (v3.298.12).**
 - **fix(crm): ModalUi - dvh, role dialog, Echap, focus rendu, bouton fermer 44px (v3.298.11).**
 - **fix(farmos): fenetres plus hautes que l ecran mobile - hauteur max en dvh (v3.298.10).**
