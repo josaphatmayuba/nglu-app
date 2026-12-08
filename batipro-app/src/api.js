@@ -256,11 +256,12 @@ export const api = {
   ocrScanDocument: (projectId, file) => { const fd = new FormData(); fd.append("scan", file); return uploadForm(`/projects/${projectId}/documents/ocr-scan`, fd); },
   // Bons de commande (Phase 2) : reutilise les endpoints /documents generiques (type=purchase_order)
   // Fonds du chantier (versements recus)
-  projectStatement: (projectId, { from, to, category } = {}) => {
+  projectStatement: (projectId, { from, to, category, showCancelled } = {}) => {
     const qs = new URLSearchParams();
     if (from) qs.set("from", from);
     if (to) qs.set("to", to);
     if (category) qs.set("category", category);
+    if (showCancelled) qs.set("show_cancelled", "1");
     const q = qs.toString();
     return jsonFetch(`/projects/${projectId}/statement${q ? `?${q}` : ""}`);
   },
@@ -371,11 +372,12 @@ export const publicDocApi = {
 };
 
 // Suivi financier public (proprietaire) : aucun JWT, autorisation = token opaque.
-const stmtQuery = ({ from, to, category } = {}) => {
+const stmtQuery = ({ from, to, category, showCancelled } = {}) => {
   const qs = new URLSearchParams();
   if (from) qs.set("from", from);
   if (to) qs.set("to", to);
   if (category) qs.set("category", category);
+  if (showCancelled) qs.set("show_cancelled", "1");
   const q = qs.toString();
   return q ? `?${q}` : "";
 };

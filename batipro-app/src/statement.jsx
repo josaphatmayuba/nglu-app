@@ -74,6 +74,8 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
   const [category, setCategory] = React.useState("");
+  // Apports annules masques par defaut (la paire apport + annulation ne change pas le solde).
+  const [showCancelled, setShowCancelled] = React.useState(false);
   const [data, setData] = React.useState(dataProp || null);
   const [loading, setLoading] = React.useState(!dataProp);
   const [error, setError] = React.useState("");
@@ -94,13 +96,13 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
     if (dataProp) { setData(dataProp); setLoading(false); return; }
     let alive = true;
     setLoading(true); setError("");
-    const run = fetcher ? fetcher({ from, to, category }) : api.projectStatement(projectId, { from, to, category });
+    const run = fetcher ? fetcher({ from, to, category, showCancelled }) : api.projectStatement(projectId, { from, to, category, showCancelled });
     Promise.resolve(run)
       .then((d) => { if (alive) setData(d); })
       .catch((e) => { if (alive) { setData(null); setError(e?.message || "Impossible de charger le relevé."); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [projectId, from, to, category, dataProp, fetcher, reload]);
+  }, [projectId, from, to, category, showCancelled, dataProp, fetcher, reload]);
 
   const cur = data?.currency_code;
   const chrono = data?.lines || [];
@@ -136,6 +138,12 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
               {cats.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </label>
+          {(showCancelled || Number(data?.cancelled_funds_hidden || 0) > 0) && (
+            <label className="field stmt-check" style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}>
+              <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} style={{ width: 18, height: 18 }} />
+              <span>Voir les apports annulés{!showCancelled ? ` (${data.cancelled_funds_hidden})` : ""}</span>
+            </label>
+          )}
         </>}
         <label className="field" htmlFor="stmt-sort"><span>Trier par</span>
           <select id="stmt-sort" className="stmt-ctl" value={sort} onChange={(e) => setSort(e.target.value)}>

@@ -117,8 +117,8 @@ export class BatiproPublicTrackingController {
   @ApiParam({ name: "token", type: String })
   @Header("Cache-Control", "no-store")
   @Get(":token/statement")
-  statement(@Param("token") token: string, @Query("from") from?: string, @Query("to") to?: string, @Query("category") category?: string) {
-    return this.stmt.getOwnerStatement(token, { from: isoDay(from), to: isoDay(to), category: category || null });
+  statement(@Param("token") token: string, @Query("from") from?: string, @Query("to") to?: string, @Query("category") category?: string, @Query("show_cancelled") showCancelled?: string) {
+    return this.stmt.getOwnerStatement(token, { from: isoDay(from), to: isoDay(to), category: category || null, showCancelled: showCancelled === "1" || showCancelled === "true" });
   }
 
   @ApiOperation({ summary: "Photo du chantier ou d'une facture de CE chantier (stream verifie)" })

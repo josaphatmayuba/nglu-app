@@ -59,7 +59,8 @@ export type StatementInput = {
   docs: StatementDoc[];
 };
 
-export type StatementFilter = { from?: string | null; to?: string | null; category?: string | null };
+// showCancelled : les apports annules (et leur annulation) sont masques par defaut ; true = les afficher.
+export type StatementFilter = { from?: string | null; to?: string | null; category?: string | null; showCancelled?: boolean | null };
 
 type Raw = Omit<StatementLine, "balance"> & { entryC: number; exitC: number; countedEntryC: number; countedExitC: number; seq: number };
 
@@ -89,7 +90,10 @@ export function buildStatement(input: StatementInput, filter: StatementFilter = 
   let seq = 0;
   const push = (r: Omit<Raw, "seq">) => raws.push({ ...r, seq: seq++ });
 
+  let cancelledHidden = 0;
   for (const f of input.funds) {
+    // Apport annule : la paire apport + annulation s'annule (solde inchange) ; masquee sauf demande.
+    if (f.isActive !== 1 && !filter.showCancelled) { cancelledHidden++; continue; }
     const c = toCents(f.amount);
     const counted = f.currencyId === pc;
     const who = [f.contributorName, f.reference].filter(Boolean).join(" - ");
@@ -185,6 +189,8 @@ export function buildStatement(input: StatementInput, filter: StatementFilter = 
     closing_balance: last?.balance ?? fromCents(openingC),
     // Solde sur tout l'historique (== funds_available).
     final_balance: fromCents(totalC),
+    // Nombre d'apports annules masques (0 si showCancelled).
+    cancelled_funds_hidden: cancelledHidden,
     totals: {
       entries: fromCents(raws.reduce((s, r) => s + r.countedEntryC, 0)),
       exits: fromCents(raws.reduce((s, r) => s + r.countedExitC, 0)),
