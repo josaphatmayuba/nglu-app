@@ -57,7 +57,7 @@ export class OrganizationsService {
     const [slugTaken] = await this.db.select({ id: organizations.id }).from(organizations).where(eq(organizations.slug, slug)).limit(1);
     if (slugTaken) throw new ConflictException("Cette adresse est deja utilisee.");
 
-    const passwordHash = await bcrypt.hash(dto.adminPassword, 10);
+    const passwordHash = await bcrypt.hash(dto.adminPassword, 12);
     const publicId = `org_${randomBytes(6).toString("hex")}`;
 
     const created = await this.db.transaction(async (tx) => {

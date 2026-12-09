@@ -62,21 +62,24 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     // SCRUM-109: validate JTI session — blocks forged tokens even if JWT_SECRET leaks
-    if (payload.jti) {
-      const [session] = await this.db
-        .select({ jti: sessions.jti })
-        .from(sessions)
-        .where(
-          and(
-            eq(sessions.jti, payload.jti),
-            eq(sessions.revoked, 0),
-            gt(sessions.expiresAt, new Date()),
-          ),
-        )
-        .limit(1);
-      if (!session) {
-        throw new UnauthorizedException("Session invalide ou révoquée");
-      }
+    // Un token sans jti (non rattache a une session) est refuse : tous les flux
+    // d emission (login, refresh, google, mfa) en posent un.
+    if (!payload.jti) {
+      throw new UnauthorizedException("Session invalide ou révoquée");
+    }
+    const [session] = await this.db
+      .select({ jti: sessions.jti })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.jti, payload.jti),
+          eq(sessions.revoked, 0),
+          gt(sessions.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+    if (!session) {
+      throw new UnauthorizedException("Session invalide ou révoquée");
     }
 
     const current = await this.assertCurrentAuthContext(payload, request);

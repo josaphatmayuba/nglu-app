@@ -248,6 +248,7 @@ export class AuthController {
 
   @ApiOperation({ summary: "Reset password using one-time token" })
   @ApiOkResponse({ schema: { example: { message: "Mot de passe réinitialisé." } } })
+  @Throttle({ default: { ttl: 3600000, limit: 10 } })
   @Post("reset-password")
   @HttpCode(200)
   async resetPassword(@Body() body: ResetPasswordDto, @Req() req: Request) {
@@ -305,6 +306,7 @@ export class AuthController {
 
   @ApiOperation({ summary: "Complete login with MFA code or recovery code" })
   @ApiOkResponse({ type: AuthResponseDto })
+  @Throttle({ default: { ttl: 60000, limit: 5 } })
   @Post("mfa/login")
   @HttpCode(200)
   async mfaLogin(@Body() body: MfaLoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -314,6 +316,7 @@ export class AuthController {
     };
 
     const { sub } = this.authService.verifyMfaToken(body.mfaToken);
+    await this.mfaService.assertNotLocked(sub);
     if (body.useRecovery) {
       await this.mfaService.verifyRecoveryCode(sub, body.code, ctx);
     } else {

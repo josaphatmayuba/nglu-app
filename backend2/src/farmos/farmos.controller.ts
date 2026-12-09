@@ -17,6 +17,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
 import { CurrentOrg } from "../auth/decorators/current-org.decorator";
 import { CurrentFarmosSpecies, type FarmosSpeciesScope } from "../auth/decorators/farmos-species-scope.decorator";
 import { CurrentUserId } from "../auth/decorators/current-user-id.decorator";
+import { CurrentRoleId } from "../auth/decorators/current-role-id.decorator";
 import { FarmosSpeciesGuard } from "../auth/guards/farmos-species.guard";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { Permissions } from "../auth/decorators/permissions.decorator";
@@ -1188,22 +1189,33 @@ export class FarmosController {
   @ApiOperation({ summary: "Roles assignable to a staff member (permission management)." })
   @Permissions("readAll-farmos")
   @Get("staff/roles")
-  listAssignableRoles() {
-    return this.farmos.listAssignableRoles();
+  listAssignableRoles(@CurrentOrg() orgId: number) {
+    return this.farmos.listAssignableRoles(orgId);
   }
 
   @ApiOperation({ summary: "Onboard a FarmOS staff member (also visible in CRM /staff)." })
   @Permissions("create-farmos")
   @Post("staff")
-  createFarmosStaff(@Body() body: CreateFarmosStaffDto, @CurrentOrg() orgId: number) {
-    return this.farmos.createFarmosStaff(body, orgId);
+  createFarmosStaff(
+    @Body() body: CreateFarmosStaffDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+    @CurrentRoleId() roleId: number,
+  ) {
+    return this.farmos.createFarmosStaff(body, orgId, { sub: userId, roleId });
   }
 
   @ApiOperation({ summary: "Update a FarmOS staff member (name, phone, designation)." })
   @Permissions("update-farmos")
   @Put("staff/:id")
-  updateFarmosStaff(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateFarmosStaffDto, @CurrentOrg() orgId: number) {
-    return this.farmos.updateFarmosStaff(id, body, orgId);
+  updateFarmosStaff(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: UpdateFarmosStaffDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+    @CurrentRoleId() roleId: number,
+  ) {
+    return this.farmos.updateFarmosStaff(id, body, orgId, { sub: userId, roleId });
   }
 
   @ApiOperation({ summary: "Set a FarmOS staff member status: active / left / resigned." })

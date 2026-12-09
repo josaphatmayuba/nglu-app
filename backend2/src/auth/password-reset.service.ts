@@ -87,7 +87,7 @@ export class PasswordResetService {
       .set({ usedAt: sql`CURRENT_TIMESTAMP` })
       .where(eq(passwordResetTokens.id, record.id));
 
-    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const passwordHash = await bcrypt.hash(newPassword, 12);
 
     await this.db
       .update(users)

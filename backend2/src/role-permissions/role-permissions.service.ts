@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import { permissions, rolePermissions, roles } from "../database/schema";
@@ -13,16 +13,25 @@ export class RolePermissionsService {
     private readonly realtimePermissions: RealtimePermissionsPublisher,
   ) {}
 
-  async upsert(dto: CreateRolePermissionDto) {
+  // Le role cible doit appartenir a l organisation de l appelant et ne pas etre un role systeme.
+  private async assertEditableRole(roleId: number, orgId: number) {
+    const [role] = await this.db
+      .select({ id: roles.id, isSystem: roles.isSystem })
+      .from(roles)
+      .where(and(eq(roles.id, roleId), eq(roles.organizationId, orgId)))
+      .limit(1);
+    if (!role) throw new NotFoundException("Role not found");
+    if (role.isSystem) throw new BadRequestException("System roles cannot be modified.");
+  }
+
+  async upsert(dto: CreateRolePermissionDto, orgId: number) {
     const { roleId, permissionId: incoming } = dto;
 
-    // Org du role parent (Phase 0 multi-tenant) : denormalisee sur rolePermission.
-    const [parentRole] = await this.db
-      .select({ organizationId: roles.organizationId })
-      .from(roles)
-      .where(eq(roles.id, roleId))
-      .limit(1);
-    const orgId = parentRole?.organizationId ?? 1;
+    await this.assertEditableRole(roleId, orgId);
+
+    // Toutes les permissions demandees doivent exister.
+    const known = await this.db.select({ id: permissions.id }).from(permissions).where(inArray(permissions.id, incoming));
+    if (known.length !== new Set(incoming).size) throw new BadRequestException("Unknown permission id.");
 
     // Add missing
     for (const permId of incoming) {
@@ -63,7 +72,14 @@ export class RolePermissionsService {
     return { count: incoming.length };
   }
 
-  async findByRoleId(roleId: number) {
+  async findByRoleId(roleId: number, orgId: number) {
+    const [role] = await this.db
+      .select({ id: roles.id })
+      .from(roles)
+      .where(and(eq(roles.id, roleId), eq(roles.organizationId, orgId)))
+      .limit(1);
+    if (!role) throw new NotFoundException("Role not found");
+
     const rows = await this.db
       .select({ rolePermission: rolePermissions, permission: permissions })
       .from(rolePermissions)
@@ -75,51 +91,49 @@ export class RolePermissionsService {
     return { permissions: permissionNames, totalPermissions: rows.length };
   }
 
-  async deleteMany(ids: number[]) {
-    const affectedRoles = ids.length
+  // NB : la table rolePermission n a pas de colonne status (table de liaison pure) : la
+  // suppression reste physique, comme avant. Seules les lignes des roles non systeme de
+  // l organisation appelante sont supprimees.
+  async deleteMany(ids: number[], orgId: number) {
+    const targets = ids.length
       ? await this.db
-          .select({ roleId: rolePermissions.roleId })
+          .select({ id: rolePermissions.id, roleId: rolePermissions.roleId })
           .from(rolePermissions)
-          .where(inArray(rolePermissions.id, ids))
+          .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
+          .where(and(inArray(rolePermissions.id, ids), eq(roles.organizationId, orgId), eq(roles.isSystem, 0)))
       : [];
+    const deletable = targets.map((t) => t.id);
 
-    if (ids.length) {
-      await this.db.delete(rolePermissions).where(inArray(rolePermissions.id, ids));
+    if (deletable.length) {
+      await this.db.delete(rolePermissions).where(inArray(rolePermissions.id, deletable));
     }
 
-    for (const roleId of Array.from(new Set(affectedRoles.map((row) => row.roleId)))) {
+    for (const roleId of Array.from(new Set(targets.map((row) => row.roleId)))) {
       await this.realtimePermissions.publishPermissionsUpdated({
         roleId,
         reason: "role-permission-updated",
       });
     }
 
-    return { count: ids.length };
+    return { count: deletable.length };
   }
 
-  async removeOne(id: number) {
+  async removeOne(id: number, orgId: number) {
     const [row] = await this.db
-      .select({ id: rolePermissions.id })
+      .select({ id: rolePermissions.id, roleId: rolePermissions.roleId })
       .from(rolePermissions)
-      .where(eq(rolePermissions.id, id))
+      .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
+      .where(and(eq(rolePermissions.id, id), eq(roles.organizationId, orgId), eq(roles.isSystem, 0)))
       .limit(1);
 
     if (!row) throw new NotFoundException("RolePermission not found");
 
-    const [rolePermission] = await this.db
-      .select({ roleId: rolePermissions.roleId })
-      .from(rolePermissions)
-      .where(eq(rolePermissions.id, id))
-      .limit(1);
-
     await this.db.delete(rolePermissions).where(eq(rolePermissions.id, id));
 
-    if (rolePermission?.roleId) {
-      await this.realtimePermissions.publishPermissionsUpdated({
-        roleId: rolePermission.roleId,
-        reason: "role-permission-updated",
-      });
-    }
+    await this.realtimePermissions.publishPermissionsUpdated({
+      roleId: row.roleId,
+      reason: "role-permission-updated",
+    });
 
     return { message: "RolePermission Deleted Successfully" };
   }
