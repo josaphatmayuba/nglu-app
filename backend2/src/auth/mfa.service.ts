@@ -1,22 +1,27 @@
 import {
   BadRequestException,
   GoneException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
 import * as bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gte, isNull, sql } from "drizzle-orm";
 import { generateSecret, generateURI, verify } from "otplib";
 import * as qrcode from "qrcode";
 import { AuditService } from "../audit/audit.service";
 import { DRIZZLE } from "../database/database.constants";
-import { mfaRecoveryCodes, users } from "../database/schema";
+import { auditLog, mfaRecoveryCodes, users } from "../database/schema";
 import type { Database } from "../database/types";
 
 const APP_NAME = "NgoluApp";
 const RECOVERY_CODE_COUNT = 10;
+// Verrou anti brute-force du 2e facteur : 5 echecs sur 10 minutes bloquent l utilisateur.
+const MFA_MAX_FAILURES = 5;
+const MFA_FAILURE_WINDOW_MS = 10 * 60 * 1000;
 
 @Injectable()
 export class MfaService {
@@ -24,6 +29,21 @@ export class MfaService {
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly audit: AuditService,
   ) {}
+
+  /** Refuse la tentative si l utilisateur a deja 5 echecs MFA recents (compte depuis audit_log, partage entre instances). */
+  async assertNotLocked(userId: number): Promise<void> {
+    const since = new Date(Date.now() - MFA_FAILURE_WINDOW_MS);
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)` })
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "auth.mfa.login.fail"), eq(auditLog.target, `user:${userId}`), gte(auditLog.createdAt, since)));
+    if (Number(row?.n ?? 0) >= MFA_MAX_FAILURES) {
+      throw new HttpException(
+        "Trop de tentatives MFA. Réessayez dans quelques minutes.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
 
   /** Generate a new TOTP secret + QR code + 10 recovery codes. Does NOT activate MFA yet. */
   async setupMfa(userId: number, ctx: { ip?: string; userAgent?: string } = {}) {

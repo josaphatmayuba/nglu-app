@@ -1,9 +1,10 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { and, desc, eq, inArray, like, sql } from "drizzle-orm";
 import { AuditService, type AuditContext } from "../audit/audit.service";
 import { DRIZZLE } from "../database/database.constants";
 import { permissions, rolePermissions, roles } from "../database/schema";
 import type { Database } from "../database/types";
+import { PLATFORM_ROLES } from "../users/users.service";
 import { CreateRoleDto } from "./dto/create-role.dto";
 import { UpdateRoleDto } from "./dto/update-role.dto";
 
@@ -99,7 +100,26 @@ export class RolesService {
     return this.attachPermissions(role);
   }
 
+  // Verifie qu un role (celui de l appelant) porte bien une permission (les roles systeme passent).
+  async assertCallerPermission(callerRoleId: number, permission: string) {
+    if (!callerRoleId) throw new ForbiddenException(`Missing permission. One of: ${permission}.`);
+    const [role] = await this.db.select({ isSystem: roles.isSystem }).from(roles).where(eq(roles.id, callerRoleId)).limit(1);
+    if (role?.isSystem) return;
+    const rows = await this.db
+      .select({ id: rolePermissions.id })
+      .from(rolePermissions)
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(eq(rolePermissions.roleId, callerRoleId), eq(permissions.name, permission)))
+      .limit(1);
+    if (!rows.length) throw new ForbiddenException(`Missing permission. One of: ${permission}.`);
+  }
+
+  private assertNotPlatformName(name: string) {
+    if (PLATFORM_ROLES.has(name.trim())) throw new BadRequestException("Ce nom de rôle est réservé.");
+  }
+
   async create(dto: CreateRoleDto, orgId = 1, ctx: AuditContext = {}) {
+    this.assertNotPlatformName(dto.name);
     const [result] = await this.db.insert(roles).values({
       organizationId: orgId,
       name: dto.name,
@@ -117,6 +137,7 @@ export class RolesService {
   async createMany(data: CreateRoleDto[], orgId = 1) {
     let created = 0;
     for (const item of data) {
+      this.assertNotPlatformName(item.name);
       // Unicite par (organization_id, name) : on verifie dans la meme org.
       const existing = await this.db
         .select({ id: roles.id })
@@ -169,6 +190,7 @@ export class RolesService {
 
     // Strip isSystem from dto — never allow API callers to set it
     const { name } = dto as { name?: string };
+    if (name) this.assertNotPlatformName(name);
     await this.db
       .update(roles)
       .set({ ...(name ? { name } : {}), updatedAt: sql`CURRENT_TIMESTAMP` })

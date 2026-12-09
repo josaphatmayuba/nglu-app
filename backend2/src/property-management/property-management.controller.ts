@@ -661,8 +661,8 @@ export class PropertyManagementController {
   @ApiParam({ name: "id", type: Number })
   @Permissions("readSingle-propertyManagement", "readAll-propertyManagement")
   @Get("properties/:id")
-  findProperty(@Param("id", ParseIntPipe) id: number) {
-    return this.propertyManagementService.findProperty(id);
+  findProperty(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentDomusProperty() scope: DomusPropertyScope) {
+    return this.propertyManagementService.findProperty(id, orgId, scope);
   }
 
   // ── Proprietaires legaux des biens ───────────────────────────────────────
@@ -853,8 +853,8 @@ export class PropertyManagementController {
   @ApiParam({ name: "id", type: Number })
   @Permissions("readSingle-propertyManagement", "readAll-propertyManagement")
   @Get("units/:id")
-  findUnit(@Param("id", ParseIntPipe) id: number) {
-    return this.propertyManagementService.findUnit(id);
+  findUnit(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentDomusProperty() scope: DomusPropertyScope) {
+    return this.propertyManagementService.findUnit(id, orgId, scope);
   }
 
   @ApiOperation({ summary: "Create a rental unit" })
@@ -1273,8 +1273,8 @@ export class PropertyManagementController {
   @ApiParam({ name: "id", type: Number })
   @Permissions("readSingle-propertyManagement", "readAll-propertyManagement")
   @Get("payments/:id")
-  findPayment(@Param("id", ParseIntPipe) id: number) {
-    return this.propertyManagementService.findPayment(id);
+  findPayment(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @CurrentDomusProperty() scope: DomusPropertyScope) {
+    return this.propertyManagementService.findPayment(id, orgId, scope);
   }
 
   @ApiOperation({ summary: "Stream the proof file of one rent payment (verified against the current org, no public URL)" })

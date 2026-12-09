@@ -473,6 +473,18 @@ jobs:
             chmod 600 "$f"
             echo "[deploy] .env.prod Avelomi genere."
           else echo "[deploy] .env.prod Avelomi deja rempli - inchange"; fi
+          # MinIO : docker-compose.prod.yml exige MINIO_ROOT_PASSWORD et
+          # OBJECT_STORAGE_SECRET_ACCESS_KEY (plus de defaut en dur). Ajout idempotent,
+          # valeur generee sur le serveur, identique pour les deux (credentials root MinIO).
+          if [ -s "$f" ]; then
+            mk=$(grep -E '^MINIO_ROOT_PASSWORD=' "$f" | tail -n1 | cut -d= -f2- || true)
+            sk=$(grep -E '^OBJECT_STORAGE_SECRET_ACCESS_KEY=' "$f" | tail -n1 | cut -d= -f2- || true)
+            if [ -z "$mk" ] && [ -z "$sk" ]; then mk=$(openssl rand -hex 24); sk=$mk; fi
+            [ -n "$mk" ] || mk=$sk
+            [ -n "$sk" ] || sk=$mk
+            grep -qE '^MINIO_ROOT_PASSWORD=.+' "$f" || printf 'MINIO_ROOT_PASSWORD=%s\n' "$mk" >> "$f"
+            grep -qE '^OBJECT_STORAGE_SECRET_ACCESS_KEY=.+' "$f" || printf 'OBJECT_STORAGE_SECRET_ACCESS_KEY=%s\n' "$sk" >> "$f"
+          fi
           ENVGEN
           fi
           # Garde : skip propre tant que .env.prod n'est pas rempli (sans lui, pas de config DB).

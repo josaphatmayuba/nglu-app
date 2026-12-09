@@ -361,7 +361,7 @@ export class AuthService {
     }
     const slug = await this.resolveSlug(dto.slug, orgName);
 
-    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const passwordHash = await bcrypt.hash(dto.password, 12);
     const publicId = `org_${randomBytes(6).toString("hex")}`; // 12 hexa opaques
 
     // Transaction atomique : org + roles + user + plan comptable. Tout ou rien.

@@ -155,7 +155,8 @@ export class HrService {
   }
 
   /** Approuve une paie ; comptabilise l'ecriture en attente a l'approbation finale. */
-  async approveSalary(salaryHistoryId: number, comment: string | undefined, orgId = 1, userId?: number) {
+  async approveSalary(salaryHistoryId: number, comment: string | undefined, orgId: number, userId?: number) {
+    await this.findSalaryHistory(salaryHistoryId, orgId);
     const instances = await this.workflow.listInstances(orgId, "pending");
     const inst = instances.find(
       (i: any) => i.entityType === "payroll" && i.entityId === String(salaryHistoryId),
@@ -172,10 +173,8 @@ export class HrService {
     return this.listSimple(q, designations, "getAllDesignation", "totalDesignation", orgId);
   }
 
-  findDesignation(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(designations, id, "Designation not found.")
-      : this.findOneInOrg(designations, id, orgId, "Designation not found.");
+  findDesignation(id: number, orgId: number) {
+    return this.findOneInOrg(designations, id, orgId, "Designation not found.");
   }
 
   async createDesignation(input: CreateDesignationDto, orgId: number) {
@@ -205,10 +204,8 @@ export class HrService {
     return this.listSimple(q, shifts, "getAllShift", "totalShift", orgId);
   }
 
-  findShift(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(shifts, id, "Shift not found.")
-      : this.findOneInOrg(shifts, id, orgId, "Shift not found.");
+  findShift(id: number, orgId: number) {
+    return this.findOneInOrg(shifts, id, orgId, "Shift not found.");
   }
 
   async createShift(input: CreateShiftDto, orgId: number) {
@@ -246,33 +243,31 @@ export class HrService {
     return this.listHrRecords(q, hrAttendances, "getAllHrAttendance", "totalHrAttendance", orgId);
   }
 
-  findAttendance(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrAttendances, id, "Attendance not found.")
-      : this.findOneInOrg(hrAttendances, id, orgId, "Attendance not found.");
+  findAttendance(id: number, orgId: number) {
+    return this.findOneInOrg(hrAttendances, id, orgId, "Attendance not found.");
   }
 
   async createAttendance(input: CreateHrAttendanceDto, orgId: number) {
-    await this.validateAttendanceRefs(input);
-    const payload = await this.attendancePayload(input);
-    return this.createRecord(hrAttendances, payload, (id) => this.findAttendance(id), orgId);
+    await this.validateAttendanceRefs(input, orgId);
+    const payload = await this.attendancePayload(input, orgId);
+    return this.createRecord(hrAttendances, payload, (id) => this.findAttendance(id, orgId), orgId);
   }
 
   async updateAttendance(id: number, input: UpdateHrAttendanceDto, orgId: number) {
     const current = await this.findAttendance(id, orgId);
-    await this.validateAttendanceRefs(input);
-    const payload = await this.attendancePayload({ ...current, ...input });
+    await this.validateAttendanceRefs(input, orgId);
+    const payload = await this.attendancePayload({ ...current, ...input }, orgId);
     return this.updateRecord(hrAttendances, id, payload, () => this.findAttendance(id, orgId), orgId);
   }
 
-  async attendanceSummary(q: Record<string, string>) {
+  async attendanceSummary(q: Record<string, string>, orgId: number) {
     const month = q["month"] || "";
     const startDate = q["startDate"] || "";
     const endDate = q["endDate"] || "";
     const rows = await this.db
       .select()
       .from(hrAttendances)
-      .where(ne(hrAttendances.status, "false"))
+      .where(and(eq(hrAttendances.organizationId, orgId), ne(hrAttendances.status, "false")))
       .orderBy(desc(hrAttendances.workDate));
 
     const filtered = rows.filter((row) => {
@@ -337,10 +332,8 @@ export class HrService {
     return this.listSimple(q, awards, "getAllAward", "totalAward", orgId);
   }
 
-  findAward(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(awards, id, "Award not found.")
-      : this.findOneInOrg(awards, id, orgId, "Award not found.");
+  findAward(id: number, orgId: number) {
+    return this.findOneInOrg(awards, id, orgId, "Award not found.");
   }
 
   async createAward(input: CreateAwardDto, orgId: number) {
@@ -383,13 +376,11 @@ export class HrService {
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
-    return this.findDesignationHistory(Number(result.insertId));
+    return this.findDesignationHistory(Number(result.insertId), orgId);
   }
 
-  findDesignationHistory(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(designationHistories, id, "Designation history not found.")
-      : this.findOneInOrg(designationHistories, id, orgId, "Designation history not found.");
+  findDesignationHistory(id: number, orgId: number) {
+    return this.findOneInOrg(designationHistories, id, orgId, "Designation history not found.");
   }
 
   async updateDesignationHistory(id: number, input: UpdateDesignationHistoryDto, orgId: number) {
@@ -443,7 +434,7 @@ export class HrService {
   }
 
   async createSalaryHistory(input: CreateSalaryHistoryDto, orgId: number) {
-    const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency());
+    const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency(orgId));
     if (currencyId) {
       await this.ensureExists(currencies, currencyId, "Currency not found.");
     }
@@ -657,7 +648,7 @@ export class HrService {
     return { getAllHrPayroll: rows, totalHrPayroll: Number(total ?? 0) };
   }
 
-  async findPayroll(id: number, orgId?: number) {
+  async findPayroll(id: number, orgId: number) {
     const rows = await this.db
       .select({
         id: hrPayrolls.id,
@@ -708,23 +699,21 @@ export class HrService {
       })
       .from(hrPayrolls)
       .leftJoin(currencies, eq(hrPayrolls.currencyId, currencies.id))
-      .where(orgId === undefined
-        ? eq(hrPayrolls.id, id)
-        : and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, orgId)))
+      .where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, orgId)))
       .limit(1);
     if (!rows.length) throw new NotFoundException("Payroll not found.");
     return rows[0];
   }
 
-  async payrollPdfHtml(id: number): Promise<string> {
-    const payroll = await this.findPayroll(id) as Record<string, any>;
+  async payrollPdfHtml(id: number, orgId: number): Promise<string> {
+    const payroll = await this.findPayroll(id, orgId) as Record<string, any>;
     const [userRow] = await this.db.select({ firstName: users.firstName, lastName: users.lastName, employeeId: users.employeeId })
       .from(users).where(eq(users.id, Number(payroll.userId))).limit(1);
     const [currencyRow] = payroll.currencyId
       ? await this.db.select({ currencyCode: currencies.currencyCode }).from(currencies).where(eq(currencies.id, Number(payroll.currencyId))).limit(1)
       : [null];
 
-    const settingRow = await readOrgAppSetting(this.db, 1, { companyName: appSettings.companyName });
+    const settingRow = await readOrgAppSetting(this.db, orgId, { companyName: appSettings.companyName });
     const orgName = (settingRow?.companyName as string | null) || "Mon Organisation";
     const employeeName = [userRow?.firstName, userRow?.lastName].filter(Boolean).join(" ") || `Employé #${payroll.userId}`;
     const matricule = userRow?.employeeId || `EMP-${String(payroll.userId).padStart(6, "0")}`;
@@ -849,27 +838,27 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   // se font côté navigateur via l'aperçu HTML + Imprimer / Enregistrer en PDF.
 
   async createPayroll(input: CreateHrPayrollDto, orgId: number) {
-    await this.validatePayrollRefs(input);
+    await this.validatePayrollRefs(input, orgId);
     await this.validateFundRef(input.fundId, orgId);
     const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency());
     if (currencyId) await this.ensureExists(currencies, currencyId, "Currency not found.");
     const payload = this.payrollPayload({ ...input, currencyId });
-    return this.createRecord(hrPayrolls, payload, (id) => this.findPayroll(id), orgId);
+    return this.createRecord(hrPayrolls, payload, (id) => this.findPayroll(id, orgId), orgId);
   }
 
   async updatePayroll(id: number, input: UpdateHrPayrollDto, orgId: number) {
     const current = await this.findPayroll(id, orgId);
     const currentStatus = String(current.status || "draft");
     if (currentStatus === "paid") throw new BadRequestException("Cannot modify a paid payroll.");
-    await this.validatePayrollRefs(input);
+    await this.validatePayrollRefs(input, orgId);
     await this.validateFundRef(input.fundId, orgId);
     if (input.currencyId !== undefined && input.currencyId !== null) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
     const payload = this.payrollPayload({ ...current, ...input });
     return this.updateRecord(hrPayrolls, id, payload, () => this.findPayroll(id, orgId), orgId);
   }
 
-  async submitPayroll(id: number, submittedBy?: number | null) {
-    const current = await this.findPayroll(id) as Record<string, any>;
+  async submitPayroll(id: number, submittedBy: number | null | undefined, orgId: number) {
+    const current = await this.findPayroll(id, orgId) as Record<string, any>;
     const status = String(current.status || "draft");
     if (!["draft", "rejected"].includes(status)) throw new BadRequestException(`Cannot submit a payroll with status "${status}".`);
     await this.db.update(hrPayrolls).set({
@@ -877,52 +866,56 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       submittedBy: submittedBy ?? null,
       submittedAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrPayrolls.id, id));
-    return this.findPayroll(id);
+    }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, orgId)));
+    return this.findPayroll(id, orgId);
   }
 
   // L'approbation/rejet d'un bulletin est réservé au supérieur hiérarchique
   // de l'employé (managerId du contrat actif). Si aucun manager n'est défini
   // sur le contrat, on n'impose pas la contrainte pour ne pas bloquer les
   // données existantes. actorUserId vient du JWT (non du body, non falsifiable).
-  private async assertSupervisor(payrollUserId: number, actorUserId?: number | null) {
+  private async assertSupervisor(payrollUserId: number, actorUserId: number | null | undefined, orgId: number, isGlobalApprover: boolean) {
     const [contract] = await this.db.select({ managerId: hrContracts.managerId })
       .from(hrContracts)
-      .where(and(eq(hrContracts.userId, payrollUserId), ne(hrContracts.status, "terminated")))
+      .where(and(eq(hrContracts.userId, payrollUserId), eq(hrContracts.organizationId, orgId), ne(hrContracts.status, "terminated")))
       .orderBy(desc(hrContracts.id))
       .limit(1);
     const managerId = contract?.managerId ?? null;
     if (managerId && managerId !== actorUserId) {
       throw new ForbiddenException("Only the employee's supervisor can approve or reject this payroll.");
     }
+    // Sans superieur defini : reserve aux approbateurs RH (permission approve-hr).
+    if (!managerId && !isGlobalApprover) {
+      throw new ForbiddenException("Only an HR approver can approve or reject this payroll.");
+    }
   }
 
-  async approvePayroll(id: number, approvedBy?: number | null, comment?: string | null) {
-    const current = await this.findPayroll(id) as Record<string, any>;
+  async approvePayroll(id: number, approvedBy: number | null | undefined, comment: string | null | undefined, orgId: number, isGlobalApprover: boolean) {
+    const current = await this.findPayroll(id, orgId) as Record<string, any>;
     if (String(current.status) !== "pending_approval") throw new BadRequestException(`Cannot approve a payroll with status "${current.status}".`);
-    await this.assertSupervisor(Number(current.userId), approvedBy);
+    await this.assertSupervisor(Number(current.userId), approvedBy, orgId, isGlobalApprover);
     await this.db.update(hrPayrolls).set({
       status: "validated",
       approvedBy: approvedBy ?? null,
       approvedAt: sql`CURRENT_TIMESTAMP`,
       approvalComment: comment ?? null,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrPayrolls.id, id));
-    return this.findPayroll(id);
+    }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, orgId)));
+    return this.findPayroll(id, orgId);
   }
 
-  async rejectPayroll(id: number, rejectedBy?: number | null, comment?: string | null) {
-    const current = await this.findPayroll(id) as Record<string, any>;
+  async rejectPayroll(id: number, rejectedBy: number | null | undefined, comment: string | null | undefined, orgId: number, isGlobalApprover: boolean) {
+    const current = await this.findPayroll(id, orgId) as Record<string, any>;
     if (String(current.status) !== "pending_approval") throw new BadRequestException(`Cannot reject a payroll with status "${current.status}".`);
-    await this.assertSupervisor(Number(current.userId), rejectedBy);
+    await this.assertSupervisor(Number(current.userId), rejectedBy, orgId, isGlobalApprover);
     await this.db.update(hrPayrolls).set({
       status: "rejected",
       rejectedBy: rejectedBy ?? null,
       rejectedAt: sql`CURRENT_TIMESTAMP`,
       rejectionComment: comment ?? null,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrPayrolls.id, id));
-    return this.findPayroll(id);
+    }).where(and(eq(hrPayrolls.id, id), eq(hrPayrolls.organizationId, orgId)));
+    return this.findPayroll(id, orgId);
   }
 
   /** Verifie qu un fonds payeur existe, est actif et appartient a l organisation (garde multi-org). */
@@ -962,7 +955,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return Number((res as any).insertId);
   }
 
-  async markPayrollPaid(id: number, paidBy?: number | null, orgId?: number, paymentMethod?: string | null) {
+  async markPayrollPaid(id: number, paidBy: number | null | undefined, orgId: number, paymentMethod?: string | null) {
     const current = await this.findPayroll(id, orgId) as Record<string, any>;
     if (String(current.status) !== "validated") throw new BadRequestException(`Cannot mark as paid a payroll with status "${current.status}". Validate it first.`);
     if (current.fundId) return this.payPayrollFromFund(id, current, paidBy, orgId, paymentMethod);
@@ -1141,11 +1134,11 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.deleteRow(hrPayrolls, id, orgId);
   }
 
-  async generatePayroll(q: Record<string, string>) {
+  async generatePayroll(q: Record<string, string>, orgId: number) {
     const userId = q["userId"] ? Number(q["userId"]) : null;
     const period = q["period"] || this.currentPayrollPeriod();
     if (!userId) throw new BadRequestException("userId is required.");
-    await this.ensureExists(users, userId, "User not found.");
+    await this.assertUserInOrg(userId, orgId);
 
     const [yearStr, monthStr] = period.split("-");
     const year = Number(yearStr);
@@ -1155,7 +1148,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const periodEnd = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
 
     const contracts = await this.db.select().from(hrContracts)
-      .where(and(eq(hrContracts.userId, userId), ne(hrContracts.status, "terminated")))
+      .where(and(eq(hrContracts.userId, userId), eq(hrContracts.organizationId, orgId), ne(hrContracts.status, "terminated")))
       .orderBy(desc(hrContracts.id))
       .limit(1);
     const contract = contracts[0] ?? null;
@@ -1163,6 +1156,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const attendances = await this.db.select().from(hrAttendances)
       .where(and(
         eq(hrAttendances.userId, userId),
+        eq(hrAttendances.organizationId, orgId),
         ne(hrAttendances.status, "false"),
         sql`${hrAttendances.workDate} >= ${periodStart}`,
         sql`${hrAttendances.workDate} <= ${periodEnd}`,
@@ -1171,6 +1165,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const leaves = await this.db.select().from(hrLeaveRequests)
       .where(and(
         eq(hrLeaveRequests.userId, userId),
+        eq(hrLeaveRequests.organizationId, orgId),
         ne(hrLeaveRequests.status, "false"),
         sql`${hrLeaveRequests.startDate} <= ${periodEnd}`,
         sql`${hrLeaveRequests.endDate} >= ${periodStart}`,
@@ -1193,12 +1188,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     const currencyId = contract?.currencyId ?? (await this.resolveDefaultCurrency());
 
     // Resolve tax rule: use employee country, fallback to org default
-    const [userRow] = await this.db.select({ country: users.country }).from(users).where(eq(users.id, userId)).limit(1);
+    const [userRow] = await this.db.select({ country: users.country }).from(users).where(and(eq(users.id, userId), eq(users.organizationId, orgId))).limit(1);
     const countryCode = (userRow?.country || "").trim().toUpperCase().slice(0, 10);
     let taxRule: typeof hrTaxRules.$inferSelect | null = null;
     if (countryCode) {
       const rules = await this.db.select().from(hrTaxRules)
-        .where(and(eq(hrTaxRules.countryCode, countryCode), eq(hrTaxRules.isActive, 1)))
+        .where(and(eq(hrTaxRules.countryCode, countryCode), eq(hrTaxRules.organizationId, orgId), eq(hrTaxRules.isActive, 1)))
         .limit(1);
       taxRule = rules[0] ?? null;
     }
@@ -1258,11 +1253,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     for (const userId of userIds) {
       if (done.has(userId)) { alreadyExisting += 1; continue; }
       try {
-        const draft = await this.generatePayroll({ userId: String(userId), period });
+        const draft = await this.generatePayroll({ userId: String(userId), period }, orgId);
         await this.createPayroll(draft as CreateHrPayrollDto, orgId);
         created += 1;
       } catch (err) {
-        errors.push({ userId, error: (err as Error).message });
+        this.logger.warn(`generateMonthPayrolls user ${userId}: ${(err as Error)?.message}`);
+        errors.push({ userId, error: "Generation impossible pour cet employe." });
       }
     }
     return { period, eligible: userIds.length, created, alreadyExisting, errors };
@@ -1286,9 +1282,9 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.roundMoney(taxableBase * Number(taxRule.iprRate || 0));
   }
 
-  async payrollSummary(q: Record<string, string>) {
+  async payrollSummary(q: Record<string, string>, orgId: number) {
     const period = q["period"] || null;
-    const rows = await this.db.select().from(hrPayrolls).where(ne(hrPayrolls.status, "false")).orderBy(desc(hrPayrolls.id));
+    const rows = await this.db.select().from(hrPayrolls).where(and(eq(hrPayrolls.organizationId, orgId), ne(hrPayrolls.status, "false"))).orderBy(desc(hrPayrolls.id));
     const filtered = period ? rows.filter((r) => r.period === period) : rows;
     const n = (v: any) => Number(v || 0);
     const grossTotal = this.sumMoney(...filtered.map((r) => n(r.grossSalary)));
@@ -1363,14 +1359,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     `);
   }
 
-  findProject(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrProjects, id, "HR project not found.")
-      : this.findOneInOrg(hrProjects, id, orgId, "HR project not found.");
+  findProject(id: number, orgId: number) {
+    return this.findOneInOrg(hrProjects, id, orgId, "HR project not found.");
   }
 
   async createProject(input: CreateHrProjectDto, orgId: number) {
-    await this.validateProjectRefs(input);
+    await this.validateProjectRefs(input, orgId);
     const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency());
     if (currencyId) await this.ensureExists(currencies, currencyId, "Currency not found.");
     const code = input.code || (await this.nextProjectCode(input.startDate));
@@ -1380,12 +1374,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       currencyId: currencyId ?? null,
       hrBudget: Number(input.hrBudget || 0),
       status: input.status || "active",
-    }, (id) => this.findProject(id), orgId);
+    }, (id) => this.findProject(id, orgId), orgId);
   }
 
   async updateProject(id: number, input: UpdateHrProjectDto, orgId: number) {
     await this.findProject(id, orgId);
-    await this.validateProjectRefs(input);
+    await this.validateProjectRefs(input, orgId);
     if (input.currencyId !== undefined && input.currencyId !== null) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
     return this.updateRecord(hrProjects, id, {
       ...input,
@@ -1397,14 +1391,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.listHrRecords(q, hrProjectAssignments, "getAllHrProjectAssignment", "totalHrProjectAssignment", orgId);
   }
 
-  findProjectAssignment(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrProjectAssignments, id, "HR project assignment not found.")
-      : this.findOneInOrg(hrProjectAssignments, id, orgId, "HR project assignment not found.");
+  findProjectAssignment(id: number, orgId: number) {
+    return this.findOneInOrg(hrProjectAssignments, id, orgId, "HR project assignment not found.");
   }
 
   async createProjectAssignment(input: CreateHrProjectAssignmentDto, orgId: number) {
-    await this.validateProjectAssignmentRefs(input);
+    await this.validateProjectAssignmentRefs(input, orgId);
     const currencyId = input.currencyId ?? (await this.resolveDefaultCurrency());
     if (currencyId) await this.ensureExists(currencies, currencyId, "Currency not found.");
     return this.createRecord(hrProjectAssignments, {
@@ -1413,12 +1405,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       timePercent: Number(input.timePercent ?? 100),
       monthlyCost: Number(input.monthlyCost || 0),
       status: input.status || "active",
-    }, (id) => this.findProjectAssignment(id), orgId);
+    }, (id) => this.findProjectAssignment(id, orgId), orgId);
   }
 
   async updateProjectAssignment(id: number, input: UpdateHrProjectAssignmentDto, orgId: number) {
     await this.findProjectAssignment(id, orgId);
-    await this.validateProjectAssignmentRefs(input);
+    await this.validateProjectAssignmentRefs(input, orgId);
     if (input.currencyId !== undefined && input.currencyId !== null) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
     return this.updateRecord(hrProjectAssignments, id, {
       ...input,
@@ -1577,13 +1569,11 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });
-    return this.findAwardHistory(Number(result.insertId));
+    return this.findAwardHistory(Number(result.insertId), orgId);
   }
 
-  findAwardHistory(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(awardHistories, id, "Award history not found.")
-      : this.findOneInOrg(awardHistories, id, orgId, "Award history not found.");
+  findAwardHistory(id: number, orgId: number) {
+    return this.findOneInOrg(awardHistories, id, orgId, "Award history not found.");
   }
 
   async updateAwardHistory(id: number, input: UpdateAwardHistoryDto, orgId: number) {
@@ -1602,28 +1592,26 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.listHrRecords(q, hrLeaveRequests, "getAllHrLeaveRequest", "totalHrLeaveRequest", orgId);
   }
 
-  findLeaveRequest(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrLeaveRequests, id, "Leave request not found.")
-      : this.findOneInOrg(hrLeaveRequests, id, orgId, "Leave request not found.");
+  findLeaveRequest(id: number, orgId: number) {
+    return this.findOneInOrg(hrLeaveRequests, id, orgId, "Leave request not found.");
   }
 
   async createLeaveRequest(input: CreateHrLeaveRequestDto, orgId: number) {
-    await this.validateLeaveRefs(input);
-    await this.assertNoLockedPayroll(Number(input.userId), String(input.startDate), String(input.endDate));
+    await this.validateLeaveRefs(input, orgId);
+    await this.assertNoLockedPayroll(Number(input.userId), String(input.startDate), String(input.endDate), orgId);
     const payload = await this.leavePayload(input);
-    const saved = await this.createRecord(hrLeaveRequests, payload, (id) => this.findLeaveRequest(id), orgId);
+    const saved = await this.createRecord(hrLeaveRequests, payload, (id) => this.findLeaveRequest(id, orgId), orgId);
     if (this.isFinalLeaveApproval(saved.status)) await this.applyLeaveToAttendance(saved);
     return saved;
   }
 
   async updateLeaveRequest(id: number, input: UpdateHrLeaveRequestDto, orgId: number) {
     const current = await this.findLeaveRequest(id, orgId);
-    await this.validateLeaveRefs(input);
+    await this.validateLeaveRefs(input, orgId);
     const userId = Number(input.userId ?? current.userId);
     // Verrou sur l'ancienne ET la nouvelle plage (déplacer hors/dans une période verrouillée).
-    await this.assertNoLockedPayroll(userId, String(current.startDate), String(current.endDate));
-    await this.assertNoLockedPayroll(userId, String(input.startDate ?? current.startDate), String(input.endDate ?? current.endDate));
+    await this.assertNoLockedPayroll(userId, String(current.startDate), String(current.endDate), orgId);
+    await this.assertNoLockedPayroll(userId, String(input.startDate ?? current.startDate), String(input.endDate ?? current.endDate), orgId);
     const payload = await this.leavePayload({ ...current, ...input }, id);
     await this.updateRecord(hrLeaveRequests, id, payload, () => this.findLeaveRequest(id, orgId), orgId);
     const saved = await this.findLeaveRequest(id, orgId);
@@ -1633,14 +1621,14 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   }
 
   async deleteLeaveRequest(id: number, orgId: number) {
-    const current = await this.findLeaveRequest(id);
-    await this.assertNoLockedPayroll(Number(current.userId), String(current.startDate), String(current.endDate));
+    const current = await this.findLeaveRequest(id, orgId);
+    await this.assertNoLockedPayroll(Number(current.userId), String(current.startDate), String(current.endDate), orgId);
     return this.deleteRow(hrLeaveRequests, id, orgId);
   }
 
-  async leaveSummary(q: Record<string, string>) {
+  async leaveSummary(q: Record<string, string>, orgId: number) {
     const year = Number(q["year"] || new Date().getFullYear());
-    const rows = await this.db.select().from(hrLeaveRequests).where(ne(hrLeaveRequests.status, "false")).orderBy(desc(hrLeaveRequests.id));
+    const rows = await this.db.select().from(hrLeaveRequests).where(and(eq(hrLeaveRequests.organizationId, orgId), ne(hrLeaveRequests.status, "false"))).orderBy(desc(hrLeaveRequests.id));
     const staffRows = await this.db.select({
       id: users.id,
       firstName: users.firstName,
@@ -1695,22 +1683,20 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.listHrRecords(q, hrContracts, "getAllHrContract", "totalHrContract", orgId);
   }
 
-  findContract(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrContracts, id, "HR contract not found.")
-      : this.findOneInOrg(hrContracts, id, orgId, "HR contract not found.");
+  findContract(id: number, orgId: number) {
+    return this.findOneInOrg(hrContracts, id, orgId, "HR contract not found.");
   }
 
   async createContract(input: CreateHrContractDto, orgId: number) {
-    await this.validateContractRefs(input);
+    await this.validateContractRefs(input, orgId);
     await this.validateFundRef(input.fundId, orgId);
     const reference = input.reference || (await this.nextContractReference(input.startDate));
-    return this.createRecord(hrContracts, { ...input, reference, status: input.status || "draft" }, (id) => this.findContract(id), orgId);
+    return this.createRecord(hrContracts, { ...input, reference, status: input.status || "draft" }, (id) => this.findContract(id, orgId), orgId);
   }
 
   async updateContract(id: number, input: UpdateHrContractDto, orgId: number) {
     await this.findContract(id, orgId);
-    await this.validateContractRefs(input);
+    await this.validateContractRefs(input, orgId);
     await this.validateFundRef(input.fundId, orgId);
     return this.updateRecord(hrContracts, id, input, () => this.findContract(id, orgId), orgId);
   }
@@ -1719,26 +1705,24 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return this.listHrRecords(q, hrDocuments, "getAllHrDocument", "totalHrDocument", orgId);
   }
 
-  findDocument(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrDocuments, id, "HR document not found.")
-      : this.findOneInOrg(hrDocuments, id, orgId, "HR document not found.");
+  findDocument(id: number, orgId: number) {
+    return this.findOneInOrg(hrDocuments, id, orgId, "HR document not found.");
   }
 
   async createDocument(input: CreateHrDocumentDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    return this.createRecord(hrDocuments, input, (id) => this.findDocument(id), orgId);
+    await this.assertUserInOrg(input.userId, orgId);
+    return this.createRecord(hrDocuments, input, (id) => this.findDocument(id, orgId), orgId);
   }
 
   async updateDocument(id: number, input: UpdateHrDocumentDto, orgId: number) {
     await this.findDocument(id, orgId);
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
     return this.updateRecord(hrDocuments, id, input, () => this.findDocument(id, orgId), orgId);
   }
 
   // Workflow document RH : draft/rejected -> pending_validation -> approved -> signed.
-  async submitDocument(id: number, submittedBy?: number | null) {
-    const current = await this.findDocument(id) as Record<string, any>;
+  async submitDocument(id: number, submittedBy: number | null | undefined, orgId: number) {
+    const current = await this.findDocument(id, orgId) as Record<string, any>;
     const status = String(current.status || "draft");
     if (!["draft", "received", "rejected"].includes(status)) {
       throw new BadRequestException(`Cannot submit a document with status "${status}".`);
@@ -1748,12 +1732,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       submittedBy: submittedBy ?? null,
       submittedAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrDocuments.id, id));
-    return this.findDocument(id);
+    }).where(and(eq(hrDocuments.id, id), eq(hrDocuments.organizationId, orgId)));
+    return this.findDocument(id, orgId);
   }
 
-  async approveDocument(id: number, approvedBy?: number | null, comment?: string | null) {
-    const current = await this.findDocument(id) as Record<string, any>;
+  async approveDocument(id: number, approvedBy: number | null | undefined, comment: string | null | undefined, orgId: number) {
+    const current = await this.findDocument(id, orgId) as Record<string, any>;
     if (String(current.status) !== "pending_validation") {
       throw new BadRequestException(`Cannot approve a document with status "${current.status}".`);
     }
@@ -1763,12 +1747,12 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       approvedAt: sql`CURRENT_TIMESTAMP`,
       approvalComment: comment ?? null,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrDocuments.id, id));
-    return this.findDocument(id);
+    }).where(and(eq(hrDocuments.id, id), eq(hrDocuments.organizationId, orgId)));
+    return this.findDocument(id, orgId);
   }
 
-  async rejectDocument(id: number, rejectedBy?: number | null, comment?: string | null) {
-    const current = await this.findDocument(id) as Record<string, any>;
+  async rejectDocument(id: number, rejectedBy: number | null | undefined, comment: string | null | undefined, orgId: number) {
+    const current = await this.findDocument(id, orgId) as Record<string, any>;
     if (String(current.status) !== "pending_validation") {
       throw new BadRequestException(`Cannot reject a document with status "${current.status}".`);
     }
@@ -1778,8 +1762,8 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       rejectedAt: sql`CURRENT_TIMESTAMP`,
       rejectionComment: comment ?? null,
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrDocuments.id, id));
-    return this.findDocument(id);
+    }).where(and(eq(hrDocuments.id, id), eq(hrDocuments.organizationId, orgId)));
+    return this.findDocument(id, orgId);
   }
 
   // Empreinte d'intégrité du contenu signé (signature électronique niveau 1).
@@ -1787,8 +1771,8 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     return createHash("sha256").update(content ?? "", "utf8").digest("hex");
   }
 
-  async signDocument(id: number, signedBy: string) {
-    const current = await this.findDocument(id) as Record<string, any>;
+  async signDocument(id: number, signedBy: string, orgId: number) {
+    const current = await this.findDocument(id, orgId) as Record<string, any>;
     if (!signedBy?.trim()) throw new BadRequestException("Signed-by name is required.");
     if (String(current.status) !== "approved") {
       throw new BadRequestException(`A document must be approved before signing (current status "${current.status}").`);
@@ -1803,13 +1787,13 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       signatureToken,
       signatureAlgorithm: "SHA-256",
       updatedAt: sql`CURRENT_TIMESTAMP`,
-    }).where(eq(hrDocuments.id, id));
-    return this.findDocument(id);
+    }).where(and(eq(hrDocuments.id, id), eq(hrDocuments.organizationId, orgId)));
+    return this.findDocument(id, orgId);
   }
 
   // Vérifie qu'un document signé n'a pas été altéré depuis sa signature.
-  async verifyDocumentSignature(id: number) {
-    const doc = await this.findDocument(id) as Record<string, any>;
+  async verifyDocumentSignature(id: number, orgId: number) {
+    const doc = await this.findDocument(id, orgId) as Record<string, any>;
     if (String(doc.status) !== "signed" || !doc.contentHash) {
       return { valid: false, signed: false, reason: "Document is not signed." };
     }
@@ -1828,8 +1812,8 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     };
   }
 
-  async documentSummary() {
-    const rows = await this.db.select().from(hrDocuments).where(ne(hrDocuments.status, "false"));
+  async documentSummary(orgId: number) {
+    const rows = await this.db.select().from(hrDocuments).where(and(eq(hrDocuments.organizationId, orgId), ne(hrDocuments.status, "false")));
     const byType = rows.reduce((acc: Record<string, number>, r) => {
       const t = r.documentType || "Autre";
       acc[t] = (acc[t] || 0) + 1;
@@ -1846,14 +1830,14 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
   }
 
   async generateDocument(input: GenerateHrDocumentDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    const [userRow] = await this.db.select().from(users).where(eq(users.id, input.userId)).limit(1);
+    await this.assertUserInOrg(input.userId, orgId);
+    const [userRow] = await this.db.select().from(users).where(and(eq(users.id, input.userId), eq(users.organizationId, orgId))).limit(1);
     const contracts = await this.db.select().from(hrContracts)
-      .where(and(eq(hrContracts.userId, input.userId), ne(hrContracts.status, "terminated")))
+      .where(and(eq(hrContracts.userId, input.userId), eq(hrContracts.organizationId, orgId), ne(hrContracts.status, "terminated")))
       .orderBy(desc(hrContracts.id)).limit(1);
     const contract = contracts[0] ?? null;
 
-    const settingRow = await readOrgAppSetting(this.db, 1, { companyName: appSettings.companyName });
+    const settingRow = await readOrgAppSetting(this.db, orgId, { companyName: appSettings.companyName });
     const orgName = (settingRow?.companyName as string | null) || "Mon Organisation";
     const today = new Date().toLocaleDateString("fr-FR", { year: "numeric", month: "long", day: "numeric" });
     const employeeName = [userRow.firstName, userRow.lastName].filter(Boolean).join(" ");
@@ -1893,7 +1877,7 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
       generatedBy: input.generatedBy ?? null,
       generatedAt: sql`CURRENT_TIMESTAMP`,
       note: `Genere automatiquement le ${today}`,
-    }, (id) => this.findDocument(id), orgId);
+    }, (id) => this.findDocument(id, orgId), orgId);
   }
 
   private async nextDocumentVersion(userId: number, templateType: string) {
@@ -2003,20 +1987,18 @@ ${footer}`;
     return this.listHrRecords(q, hrExpenseRequests, "getAllHrExpenseRequest", "totalHrExpenseRequest", orgId);
   }
 
-  findExpenseRequest(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrExpenseRequests, id, "Expense request not found.")
-      : this.findOneInOrg(hrExpenseRequests, id, orgId, "Expense request not found.");
+  findExpenseRequest(id: number, orgId: number) {
+    return this.findOneInOrg(hrExpenseRequests, id, orgId, "Expense request not found.");
   }
 
   async createExpenseRequest(input: CreateHrExpenseRequestDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    return this.createRecord(hrExpenseRequests, input, (id) => this.findExpenseRequest(id), orgId);
+    await this.assertUserInOrg(input.userId, orgId);
+    return this.createRecord(hrExpenseRequests, input, (id) => this.findExpenseRequest(id, orgId), orgId);
   }
 
   async updateExpenseRequest(id: number, input: UpdateHrExpenseRequestDto, orgId: number) {
     await this.findExpenseRequest(id, orgId);
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
     return this.updateRecord(hrExpenseRequests, id, input, () => this.findExpenseRequest(id, orgId), orgId);
   }
 
@@ -2024,14 +2006,12 @@ ${footer}`;
     return this.listHrRecords(q, hrSocialDeclarations, "getAllHrSocialDeclaration", "totalHrSocialDeclaration", orgId);
   }
 
-  findSocialDeclaration(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrSocialDeclarations, id, "Social declaration not found.")
-      : this.findOneInOrg(hrSocialDeclarations, id, orgId, "Social declaration not found.");
+  findSocialDeclaration(id: number, orgId: number) {
+    return this.findOneInOrg(hrSocialDeclarations, id, orgId, "Social declaration not found.");
   }
 
   async createSocialDeclaration(input: CreateHrSocialDeclarationDto, orgId: number) {
-    return this.createRecord(hrSocialDeclarations, input, (id) => this.findSocialDeclaration(id), orgId);
+    return this.createRecord(hrSocialDeclarations, input, (id) => this.findSocialDeclaration(id, orgId), orgId);
   }
 
   async updateSocialDeclaration(id: number, input: UpdateHrSocialDeclarationDto, orgId: number) {
@@ -2043,22 +2023,20 @@ ${footer}`;
     return this.listHrRecords(q, hrPerformanceReviews, "getAllHrPerformanceReview", "totalHrPerformanceReview", orgId);
   }
 
-  findPerformanceReview(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrPerformanceReviews, id, "Performance review not found.")
-      : this.findOneInOrg(hrPerformanceReviews, id, orgId, "Performance review not found.");
+  findPerformanceReview(id: number, orgId: number) {
+    return this.findOneInOrg(hrPerformanceReviews, id, orgId, "Performance review not found.");
   }
 
   async createPerformanceReview(input: CreateHrPerformanceReviewDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    if (input.managerId) await this.ensureExists(users, input.managerId, "Manager not found.");
-    return this.createRecord(hrPerformanceReviews, input, (id) => this.findPerformanceReview(id), orgId);
+    await this.assertUserInOrg(input.userId, orgId);
+    if (input.managerId) await this.assertUserInOrg(input.managerId, orgId);
+    return this.createRecord(hrPerformanceReviews, input, (id) => this.findPerformanceReview(id, orgId), orgId);
   }
 
   async updatePerformanceReview(id: number, input: UpdateHrPerformanceReviewDto, orgId: number) {
     await this.findPerformanceReview(id, orgId);
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
-    if (input.managerId) await this.ensureExists(users, input.managerId, "Manager not found.");
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
+    if (input.managerId) await this.assertUserInOrg(input.managerId, orgId);
     return this.updateRecord(hrPerformanceReviews, id, input, () => this.findPerformanceReview(id, orgId), orgId);
   }
 
@@ -2066,14 +2044,12 @@ ${footer}`;
     return this.listHrRecords(q, hrTrainingSessions, "getAllHrTrainingSession", "totalHrTrainingSession", orgId);
   }
 
-  findTrainingSession(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrTrainingSessions, id, "Training session not found.")
-      : this.findOneInOrg(hrTrainingSessions, id, orgId, "Training session not found.");
+  findTrainingSession(id: number, orgId: number) {
+    return this.findOneInOrg(hrTrainingSessions, id, orgId, "Training session not found.");
   }
 
   async createTrainingSession(input: CreateHrTrainingSessionDto, orgId: number) {
-    return this.createRecord(hrTrainingSessions, input, (id) => this.findTrainingSession(id), orgId);
+    return this.createRecord(hrTrainingSessions, input, (id) => this.findTrainingSession(id, orgId), orgId);
   }
 
   async updateTrainingSession(id: number, input: UpdateHrTrainingSessionDto, orgId: number) {
@@ -2085,22 +2061,20 @@ ${footer}`;
     return this.listHrRecords(q, hrTimesheets, "getAllHrTimesheet", "totalHrTimesheet", orgId);
   }
 
-  findTimesheet(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrTimesheets, id, "Timesheet not found.")
-      : this.findOneInOrg(hrTimesheets, id, orgId, "Timesheet not found.");
+  findTimesheet(id: number, orgId: number) {
+    return this.findOneInOrg(hrTimesheets, id, orgId, "Timesheet not found.");
   }
 
   async createTimesheet(input: CreateHrTimesheetDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    const payload = await this.timesheetPayload(input);
-    return this.createRecord(hrTimesheets, payload, (id) => this.findTimesheet(id), orgId);
+    await this.assertUserInOrg(input.userId, orgId);
+    const payload = await this.timesheetPayload(input, orgId);
+    return this.createRecord(hrTimesheets, payload, (id) => this.findTimesheet(id, orgId), orgId);
   }
 
   async updateTimesheet(id: number, input: UpdateHrTimesheetDto, orgId: number) {
     const current = await this.findTimesheet(id, orgId);
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
-    const payload = await this.timesheetPayload({ ...current, ...input });
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
+    const payload = await this.timesheetPayload({ ...current, ...input }, orgId);
     return this.updateRecord(hrTimesheets, id, payload, () => this.findTimesheet(id, orgId), orgId);
   }
 
@@ -2108,20 +2082,18 @@ ${footer}`;
     return this.listHrRecords(q, hrEmployeeRequests, "getAllHrEmployeeRequest", "totalHrEmployeeRequest", orgId);
   }
 
-  findEmployeeRequest(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrEmployeeRequests, id, "Employee request not found.")
-      : this.findOneInOrg(hrEmployeeRequests, id, orgId, "Employee request not found.");
+  findEmployeeRequest(id: number, orgId: number) {
+    return this.findOneInOrg(hrEmployeeRequests, id, orgId, "Employee request not found.");
   }
 
   async createEmployeeRequest(input: CreateHrEmployeeRequestDto, orgId: number) {
-    await this.ensureExists(users, input.userId, "User not found.");
-    return this.createRecord(hrEmployeeRequests, input, (id) => this.findEmployeeRequest(id), orgId);
+    await this.assertUserInOrg(input.userId, orgId);
+    return this.createRecord(hrEmployeeRequests, input, (id) => this.findEmployeeRequest(id, orgId), orgId);
   }
 
   async updateEmployeeRequest(id: number, input: UpdateHrEmployeeRequestDto, orgId: number) {
     await this.findEmployeeRequest(id, orgId);
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
     const decision = input.status && input.status !== "pending" ? { decidedAt: sql`CURRENT_TIMESTAMP` } : {};
     return this.updateRecord(hrEmployeeRequests, id, { ...input, ...decision }, () => this.findEmployeeRequest(id, orgId), orgId);
   }
@@ -2130,15 +2102,13 @@ ${footer}`;
     return this.listHrRecords(q, hrRecruitmentOffers, "getAllHrRecruitmentOffer", "totalHrRecruitmentOffer", orgId);
   }
 
-  findRecruitmentOffer(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrRecruitmentOffers, id, "Recruitment offer not found.")
-      : this.findOneInOrg(hrRecruitmentOffers, id, orgId, "Recruitment offer not found.");
+  findRecruitmentOffer(id: number, orgId: number) {
+    return this.findOneInOrg(hrRecruitmentOffers, id, orgId, "Recruitment offer not found.");
   }
 
   async createRecruitmentOffer(input: CreateHrRecruitmentOfferDto, orgId: number) {
     if (input.departmentId) await this.ensureExists(departments, input.departmentId, "Department not found.");
-    return this.createRecord(hrRecruitmentOffers, input, (id) => this.findRecruitmentOffer(id), orgId);
+    return this.createRecord(hrRecruitmentOffers, input, (id) => this.findRecruitmentOffer(id, orgId), orgId);
   }
 
   async updateRecruitmentOffer(id: number, input: UpdateHrRecruitmentOfferDto, orgId: number) {
@@ -2153,15 +2123,13 @@ ${footer}`;
     return this.listHrRecords(q, hrCandidates, "getAllHrCandidate", "totalHrCandidate", orgId);
   }
 
-  findCandidate(id: number, orgId?: number) {
-    return orgId === undefined
-      ? this.findOne(hrCandidates, id, "Candidate not found.")
-      : this.findOneInOrg(hrCandidates, id, orgId, "Candidate not found.");
+  findCandidate(id: number, orgId: number) {
+    return this.findOneInOrg(hrCandidates, id, orgId, "Candidate not found.");
   }
 
   async createCandidate(input: CreateHrCandidateDto, orgId: number) {
     if (input.offerId) await this.ensureExists(hrRecruitmentOffers, input.offerId, "Recruitment offer not found.");
-    return this.createRecord(hrCandidates, input, (id) => this.findCandidate(id), orgId);
+    return this.createRecord(hrCandidates, input, (id) => this.findCandidate(id, orgId), orgId);
   }
 
   async updateCandidate(id: number, input: UpdateHrCandidateDto, orgId: number) {
@@ -2176,15 +2144,15 @@ ${footer}`;
     return updated;
   }
 
-  async listCandidateEvaluations(candidateId: number) {
-    await this.ensureExists(hrCandidates, candidateId, "Candidate not found.");
+  async listCandidateEvaluations(candidateId: number, orgId: number) {
+    await this.findCandidate(candidateId, orgId);
     return this.db.select().from(hrCandidateEvaluations)
       .where(eq(hrCandidateEvaluations.candidateId, candidateId))
       .orderBy(desc(hrCandidateEvaluations.id));
   }
 
-  async createCandidateEvaluation(candidateId: number, input: CreateCandidateEvaluationDto) {
-    await this.ensureExists(hrCandidates, candidateId, "Candidate not found.");
+  async createCandidateEvaluation(candidateId: number, input: CreateCandidateEvaluationDto, orgId: number) {
+    await this.findCandidate(candidateId, orgId);
     if (!input.criteria?.length) throw new BadRequestException("At least one criterion is required.");
     // Score pondéré normalisé sur 100 (comparable entre grilles différentes).
     let weightedScore = 0;
@@ -2211,8 +2179,8 @@ ${footer}`;
     return row;
   }
 
-  async deleteCandidateEvaluation(candidateId: number, evaluationId: number) {
-    await this.ensureExists(hrCandidates, candidateId, "Candidate not found.");
+  async deleteCandidateEvaluation(candidateId: number, evaluationId: number, orgId: number) {
+    await this.findCandidate(candidateId, orgId);
     await this.db.delete(hrCandidateEvaluations).where(and(
       eq(hrCandidateEvaluations.id, evaluationId),
       eq(hrCandidateEvaluations.candidateId, candidateId),
@@ -2258,8 +2226,8 @@ ${footer}`;
     });
   }
 
-  async candidateSummary() {
-    const rows = await this.db.select().from(hrCandidates).where(eq(hrCandidates.status, "active"));
+  async candidateSummary(orgId: number) {
+    const rows = await this.db.select().from(hrCandidates).where(and(eq(hrCandidates.organizationId, orgId), eq(hrCandidates.status, "active")));
     const pipeline: Record<string, number> = {
       nouveau: 0, entrevue: 0, test: 0, offre: 0, accepte: 0, embauche: 0, rejete: 0,
     };
@@ -2279,8 +2247,8 @@ ${footer}`;
     };
   }
 
-  async convertCandidateToEmployee(id: number, input: ConvertCandidateDto) {
-    const candidate = await this.findCandidate(id);
+  async convertCandidateToEmployee(id: number, input: ConvertCandidateDto, orgId: number) {
+    const candidate = await this.findCandidate(id, orgId);
     if (candidate.convertedUserId) {
       throw new BadRequestException("Candidate already converted to employee.");
     }
@@ -2290,7 +2258,7 @@ ${footer}`;
     const [{ total }] = await this.db
       .select({ total: count(users.id) })
       .from(users)
-      .where(like(users.employeeId, pattern));
+      .where(and(eq(users.organizationId, orgId), like(users.employeeId, pattern)));
     const employeeId = `EMP-${year}-${String(Number(total || 0) + 1).padStart(4, "0")}`;
 
     const username = input.username || `${String(candidate.firstName).toLowerCase()}.${String(candidate.lastName).toLowerCase()}`.replace(/\s+/g, ".");
@@ -2299,6 +2267,7 @@ ${footer}`;
 
     const [result] = await this.db.insert(users).values({
       firstName: candidate.firstName,
+      organizationId: orgId,
       lastName: candidate.lastName,
       email: candidate.email ?? null,
       phone: candidate.phone ?? null,
@@ -2327,14 +2296,14 @@ ${footer}`;
         stage: "embauche",
         updatedAt: sql`CURRENT_TIMESTAMP`,
       })
-      .where(eq(hrCandidates.id, id));
+      .where(and(eq(hrCandidates.id, id), eq(hrCandidates.organizationId, orgId)));
 
     return { candidateId: id, userId: newUserId, employeeId, username };
   }
 
   // ─── Stade 10: IA RH ─────────────────────────────────────────────────────────
 
-  async aiContext() {
+  async aiContext(orgId: number) {
     const today = new Date().toISOString().slice(0, 10);
     const in30 = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
     const currentMonth = today.slice(0, 7);
@@ -2352,42 +2321,42 @@ ${footer}`;
       this.db.select({
         id: hrContracts.id, userId: hrContracts.userId, contractType: hrContracts.contractType,
         endDate: hrContracts.endDate, status: hrContracts.status,
-      }).from(hrContracts).where(ne(hrContracts.status, "false")),
+      }).from(hrContracts).where(and(eq(hrContracts.organizationId, orgId), ne(hrContracts.status, "false"))),
 
       this.db.select({
         id: hrAttendances.id, userId: hrAttendances.userId,
         workDate: hrAttendances.workDate, status: hrAttendances.status,
-      }).from(hrAttendances).where(ne(hrAttendances.status, "false")),
+      }).from(hrAttendances).where(and(eq(hrAttendances.organizationId, orgId), ne(hrAttendances.status, "false"))),
 
       this.db.select({
         id: hrTimesheets.id, userId: hrTimesheets.userId,
         periodStartDate: hrTimesheets.periodStartDate, workDate: hrTimesheets.workDate, status: hrTimesheets.status,
-      }).from(hrTimesheets).where(ne(hrTimesheets.status, "false")),
+      }).from(hrTimesheets).where(and(eq(hrTimesheets.organizationId, orgId), ne(hrTimesheets.status, "false"))),
 
       this.db.select({
         id: hrPayrolls.id, userId: hrPayrolls.userId, period: hrPayrolls.period,
         status: hrPayrolls.status, netSalary: hrPayrolls.netSalary, currencyId: hrPayrolls.currencyId,
-      }).from(hrPayrolls).where(ne(hrPayrolls.status, "false")),
+      }).from(hrPayrolls).where(and(eq(hrPayrolls.organizationId, orgId), ne(hrPayrolls.status, "false"))),
 
       this.db.select({
         id: hrCandidates.id, stage: hrCandidates.stage,
         firstName: hrCandidates.firstName, lastName: hrCandidates.lastName,
         offerId: hrCandidates.offerId, status: hrCandidates.status,
-      }).from(hrCandidates).where(eq(hrCandidates.status, "active")),
+      }).from(hrCandidates).where(and(eq(hrCandidates.organizationId, orgId), eq(hrCandidates.status, "active"))),
 
       this.db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, status: users.status })
-        .from(users).where(eq(users.status, "true")),
+        .from(users).where(and(eq(users.organizationId, orgId), eq(users.status, "true"))),
 
       this.db.select({
         id: hrProjects.id, name: hrProjects.name, code: hrProjects.code,
         donor: hrProjects.donor, hrBudget: hrProjects.hrBudget, status: hrProjects.status,
-      }).from(hrProjects).where(ne(hrProjects.status, "false")),
+      }).from(hrProjects).where(and(eq(hrProjects.organizationId, orgId), ne(hrProjects.status, "false"))),
 
       this.db.select({
         projectId: hrProjectAssignments.projectId, userId: hrProjectAssignments.userId,
         monthlyCost: hrProjectAssignments.monthlyCost, timePercent: hrProjectAssignments.timePercent,
         status: hrProjectAssignments.status,
-      }).from(hrProjectAssignments).where(ne(hrProjectAssignments.status, "false")),
+      }).from(hrProjectAssignments).where(and(eq(hrProjectAssignments.organizationId, orgId), ne(hrProjectAssignments.status, "false"))),
     ]);
 
     const activeEmployeeIds = new Set(allUsers.map((u) => Number(u.id)));
@@ -2565,14 +2534,14 @@ ${footer}`;
   // Le contexte RH agrégé (aiContext) est injecté dans le prompt système, et le
   // LLM peut déclencher la génération d'un document RH via un tool contrôlé.
   // La clé API reste côté serveur (jamais exposée au client).
-  async aiChat(message: string, extraContext?: string | null, actorId?: number | null, orgId = 1) {
+  async aiChat(message: string, extraContext: string | null | undefined, actorId: number | null | undefined, orgId: number) {
     const trimmed = String(message || "").trim();
     if (!trimmed) throw new BadRequestException("Message is required.");
     if (!env.anthropic.apiKey) {
       throw new BadRequestException("L'assistant IA n'est pas configuré (ANTHROPIC_API_KEY manquante).");
     }
 
-    const context = await this.aiContext();
+    const context = await this.aiContext(orgId);
     const systemPrompt = [
       "Tu es l'assistant RH de NgoluApp. Réponds en français, de façon concise et actionnable.",
       "Tu t'appuies UNIQUEMENT sur les données RH agrégées fournies ci-dessous ; si une information manque, dis-le clairement au lieu d'inventer.",
@@ -2810,41 +2779,48 @@ ${footer}`;
     return (row?.currencyId as number | null) ?? null;
   }
 
+  // Verifie que l utilisateur reference existe ET appartient a l organisation (anti-IDOR inter-org).
+  private async assertUserInOrg(userId: number, orgId: number) {
+    const rows = await this.db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, userId), eq(users.organizationId, orgId))).limit(1);
+    if (!rows.length) throw new NotFoundException("User not found.");
+  }
+
   private async ensureExists(table: any, id: number, message: string) {
     const rows = await this.db.select().from(table).where(eq(table.id, id)).limit(1);
     if (!rows.length) throw new NotFoundException(message);
   }
 
-  private async validateContractRefs(input: Partial<CreateHrContractDto>) {
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
+  private async validateContractRefs(input: Partial<CreateHrContractDto>, orgId: number) {
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
     if (input.designationId) await this.ensureExists(designations, input.designationId, "Designation not found.");
     if (input.departmentId) await this.ensureExists(departments, input.departmentId, "Department not found.");
-    if (input.managerId) await this.ensureExists(users, input.managerId, "Manager not found.");
-    if (input.hrResponsibleId) await this.ensureExists(users, input.hrResponsibleId, "HR responsible not found.");
+    if (input.managerId) await this.assertUserInOrg(input.managerId, orgId);
+    if (input.hrResponsibleId) await this.assertUserInOrg(input.hrResponsibleId, orgId);
     if (input.currencyId) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
   }
 
-  private async validatePayrollRefs(input: Partial<CreateHrPayrollDto>) {
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
-    if (input.contractId) await this.ensureExists(hrContracts, input.contractId, "Contract not found.");
+  private async validatePayrollRefs(input: Partial<CreateHrPayrollDto>, orgId: number) {
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
+    if (input.contractId) await this.findContract(input.contractId, orgId);
     if (input.currencyId) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
   }
 
-  private async validateProjectRefs(input: Partial<CreateHrProjectDto>) {
-    if (input.managerId) await this.ensureExists(users, input.managerId, "Project manager not found.");
+  private async validateProjectRefs(input: Partial<CreateHrProjectDto>, orgId: number) {
+    if (input.managerId) await this.assertUserInOrg(input.managerId, orgId);
     if (input.currencyId) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
   }
 
-  private async validateProjectAssignmentRefs(input: Partial<CreateHrProjectAssignmentDto>) {
-    if (input.projectId !== undefined) await this.ensureExists(hrProjects, input.projectId, "HR project not found.");
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
+  private async validateProjectAssignmentRefs(input: Partial<CreateHrProjectAssignmentDto>, orgId: number) {
+    if (input.projectId !== undefined) await this.findProject(input.projectId, orgId);
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
     if (input.currencyId) await this.ensureExists(currencies, input.currencyId, "Currency not found.");
   }
 
-  private async validateLeaveRefs(input: Partial<CreateHrLeaveRequestDto>) {
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
-    if (input.managerId) await this.ensureExists(users, input.managerId, "Manager not found.");
-    if (input.decidedBy) await this.ensureExists(users, input.decidedBy, "Decision user not found.");
+  private async validateLeaveRefs(input: Partial<CreateHrLeaveRequestDto>, orgId: number) {
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
+    if (input.managerId) await this.assertUserInOrg(input.managerId, orgId);
+    if (input.decidedBy) await this.assertUserInOrg(input.decidedBy, orgId);
   }
 
   private async leavePayload(input: Partial<CreateHrLeaveRequestDto> & Record<string, any>, currentId?: number) {
@@ -3042,12 +3018,12 @@ ${footer}`;
       .where(eq(hrAttendances.leaveRequestId, Number(leaveRequestId)));
   }
 
-  private async validateAttendanceRefs(input: Partial<CreateHrAttendanceDto>) {
-    if (input.userId !== undefined) await this.ensureExists(users, input.userId, "User not found.");
-    if (input.shiftId) await this.ensureExists(shifts, input.shiftId, "Shift not found.");
+  private async validateAttendanceRefs(input: Partial<CreateHrAttendanceDto>, orgId: number) {
+    if (input.userId !== undefined) await this.assertUserInOrg(input.userId, orgId);
+    if (input.shiftId) await this.findShift(input.shiftId, orgId);
   }
 
-  private async attendancePayload(input: Partial<CreateHrAttendanceDto> & Record<string, any>) {
+  private async attendancePayload(input: Partial<CreateHrAttendanceDto> & Record<string, any>, orgId: number) {
     const userId = Number(input.userId);
     if (!userId) throw new BadRequestException("User is required for attendance.");
     if (!input.workDate) throw new BadRequestException("Work date is required for attendance.");
@@ -3055,12 +3031,12 @@ ${footer}`;
     const [user] = await this.db
       .select({ id: users.id, shiftId: users.shiftId })
       .from(users)
-      .where(eq(users.id, userId))
+      .where(and(eq(users.id, userId), eq(users.organizationId, orgId)))
       .limit(1);
     if (!user) throw new NotFoundException("User not found.");
 
     const shiftId = input.shiftId ?? user.shiftId ?? null;
-    const shift = shiftId ? await this.findShift(Number(shiftId)) : null;
+    const shift = shiftId ? await this.findShift(Number(shiftId), orgId) : null;
     const statusInput = String(input.status || "").trim().toLowerCase();
     const normalizedStatus = statusInput && statusInput !== "auto" ? statusInput : "";
     const clockIn = this.cleanTime(input.clockIn);
@@ -3096,12 +3072,12 @@ ${footer}`;
     };
   }
 
-  private async timesheetPayload(input: Partial<CreateHrTimesheetDto> & Record<string, any>) {
+  private async timesheetPayload(input: Partial<CreateHrTimesheetDto> & Record<string, any>, orgId: number) {
     let projectLabel = input.project;
     let donor = input.donor ?? null;
 
     if (input.projectId !== undefined && input.projectId !== null) {
-      const project = await this.findProject(Number(input.projectId));
+      const project = await this.findProject(Number(input.projectId), orgId);
       projectLabel = projectLabel || [project.code, project.name].filter(Boolean).join(" - ");
       donor = donor || project.donor || null;
     }
@@ -3237,7 +3213,7 @@ ${footer}`;
   }
 
   // Statut à partir duquel un bulletin verrouille sa période (réglage RH).
-  private async payrollLockStage(orgId = 1): Promise<"validated" | "paid"> {
+  private async payrollLockStage(orgId: number): Promise<"validated" | "paid"> {
     const row = await readOrgAppSetting(this.db, orgId, { stage: appSettings.payrollLockStage });
     return String((row?.stage as string | null) || "paid") === "validated" ? "validated" : "paid";
   }
@@ -3245,14 +3221,15 @@ ${footer}`;
   // Refuse l'opération si un bulletin verrouillant (statut >= seuil réglé) de
   // l'employé couvre une période qui chevauche [start, end]. S'adapte à toute
   // fréquence de paie via l'intervalle réel du bulletin.
-  private async assertNoLockedPayroll(userId: number, start: string, end: string) {
-    const stage = await this.payrollLockStage();
+  private async assertNoLockedPayroll(userId: number, start: string, end: string, orgId: number) {
+    const stage = await this.payrollLockStage(orgId);
     const lockingStatuses = stage === "validated" ? ["validated", "paid"] : ["paid"];
     const rows = await this.db.select({
       id: hrPayrolls.id, status: hrPayrolls.status,
       periodStart: hrPayrolls.periodStart, periodEnd: hrPayrolls.periodEnd,
     }).from(hrPayrolls).where(and(
       eq(hrPayrolls.userId, userId),
+      eq(hrPayrolls.organizationId, orgId),
       inArray(hrPayrolls.status, lockingStatuses),
     ));
     const clash = rows.find((r) => r.periodStart && r.periodEnd
@@ -3487,6 +3464,13 @@ ${footer}`;
    * perdues (pas de volume Docker persistant) : on renvoie un 404 explicite
    * plutot que de tenter une lecture disque qui echouerait silencieusement.
    */
+  async personalDocumentOwner(docId: number, orgId: number): Promise<number> {
+    const [doc] = await this.db.select({ userId: hrPersonalDocuments.userId }).from(hrPersonalDocuments)
+      .where(and(eq(hrPersonalDocuments.id, docId), eq(hrPersonalDocuments.organizationId, orgId))).limit(1);
+    if (!doc) throw new NotFoundException("Document not found.");
+    return Number(doc.userId);
+  }
+
   async personalDocumentFile(docId: number, orgId: number) {
     const [doc] = await this.db.select().from(hrPersonalDocuments)
       .where(and(eq(hrPersonalDocuments.id, docId), eq(hrPersonalDocuments.organizationId, orgId))).limit(1);
@@ -3512,9 +3496,9 @@ ${footer}`;
       .orderBy(hrTaxRules.countryName);
   }
 
-  async findTaxRule(id: number, orgId?: number) {
+  async findTaxRule(id: number, orgId: number) {
     const [row] = await this.db.select().from(hrTaxRules)
-      .where(orgId === undefined ? eq(hrTaxRules.id, id) : and(eq(hrTaxRules.id, id), eq(hrTaxRules.organizationId, orgId)))
+      .where(and(eq(hrTaxRules.id, id), eq(hrTaxRules.organizationId, orgId)))
       .limit(1);
     if (!row) throw new NotFoundException("Tax rule not found.");
     return row;
@@ -3537,7 +3521,7 @@ ${footer}`;
   }
 
   async updateTaxRule(id: number, input: UpdateHrTaxRuleDto, orgId: number) {
-    await this.findTaxRule(id);
+    await this.findTaxRule(id, orgId);
     const patch: Record<string, any> = {};
     if (input.countryCode !== undefined) patch["countryCode"] = input.countryCode.toUpperCase();
     if (input.countryName !== undefined) patch["countryName"] = input.countryName;
@@ -3551,11 +3535,11 @@ ${footer}`;
     if (Object.keys(patch).length > 0) {
       await this.db.update(hrTaxRules).set(patch).where(and(eq(hrTaxRules.id, id), eq(hrTaxRules.organizationId, orgId)));
     }
-    return this.findTaxRule(id);
+    return this.findTaxRule(id, orgId);
   }
 
   async deleteTaxRule(id: number, orgId: number) {
-    await this.findTaxRule(id);
+    await this.findTaxRule(id, orgId);
     await this.db.delete(hrTaxRules).where(and(eq(hrTaxRules.id, id), eq(hrTaxRules.organizationId, orgId)));
     return { deleted: true };
   }
@@ -3568,9 +3552,9 @@ ${footer}`;
     return this.db.select().from(hrPublicHolidays).where(where).orderBy(hrPublicHolidays.date);
   }
 
-  async findPublicHoliday(id: number, orgId?: number) {
+  async findPublicHoliday(id: number, orgId: number) {
     const [row] = await this.db.select().from(hrPublicHolidays)
-      .where(orgId === undefined ? eq(hrPublicHolidays.id, id) : and(eq(hrPublicHolidays.id, id), eq(hrPublicHolidays.organizationId, orgId)))
+      .where(and(eq(hrPublicHolidays.id, id), eq(hrPublicHolidays.organizationId, orgId)))
       .limit(1);
     if (!row) throw new NotFoundException("Public holiday not found.");
     return row;
@@ -3588,7 +3572,7 @@ ${footer}`;
   }
 
   async updatePublicHoliday(id: number, input: UpdateHrPublicHolidayDto, orgId: number) {
-    await this.findPublicHoliday(id);
+    await this.findPublicHoliday(id, orgId);
     const patch: Record<string, any> = {};
     if (input.countryCode !== undefined) patch["countryCode"] = input.countryCode.toUpperCase();
     if (input.date !== undefined) patch["date"] = input.date;
@@ -3597,11 +3581,11 @@ ${footer}`;
     if (Object.keys(patch).length > 0) {
       await this.db.update(hrPublicHolidays).set(patch).where(and(eq(hrPublicHolidays.id, id), eq(hrPublicHolidays.organizationId, orgId)));
     }
-    return this.findPublicHoliday(id);
+    return this.findPublicHoliday(id, orgId);
   }
 
   async deletePublicHoliday(id: number, orgId: number) {
-    await this.findPublicHoliday(id);
+    await this.findPublicHoliday(id, orgId);
     await this.db.delete(hrPublicHolidays).where(and(eq(hrPublicHolidays.id, id), eq(hrPublicHolidays.organizationId, orgId)));
     return { deleted: true };
   }
@@ -3615,9 +3599,9 @@ ${footer}`;
       .orderBy(hrLeaveEntitlements.countryCode, hrLeaveEntitlements.leaveType);
   }
 
-  async findLeaveEntitlement(id: number, orgId?: number) {
+  async findLeaveEntitlement(id: number, orgId: number) {
     const [row] = await this.db.select().from(hrLeaveEntitlements)
-      .where(orgId === undefined ? eq(hrLeaveEntitlements.id, id) : and(eq(hrLeaveEntitlements.id, id), eq(hrLeaveEntitlements.organizationId, orgId)))
+      .where(and(eq(hrLeaveEntitlements.id, id), eq(hrLeaveEntitlements.organizationId, orgId)))
       .limit(1);
     if (!row) throw new NotFoundException("Leave entitlement not found.");
     return row;
@@ -3636,7 +3620,7 @@ ${footer}`;
   }
 
   async updateLeaveEntitlement(id: number, input: UpdateHrLeaveEntitlementDto, orgId: number) {
-    await this.findLeaveEntitlement(id);
+    await this.findLeaveEntitlement(id, orgId);
     const patch: Record<string, any> = {};
     if (input.countryCode !== undefined) patch["countryCode"] = (input.countryCode || "*").toUpperCase();
     if (input.leaveType !== undefined) patch["leaveType"] = input.leaveType;
@@ -3646,32 +3630,31 @@ ${footer}`;
     if (Object.keys(patch).length > 0) {
       await this.db.update(hrLeaveEntitlements).set(patch).where(and(eq(hrLeaveEntitlements.id, id), eq(hrLeaveEntitlements.organizationId, orgId)));
     }
-    return this.findLeaveEntitlement(id);
+    return this.findLeaveEntitlement(id, orgId);
   }
 
   async deleteLeaveEntitlement(id: number, orgId: number) {
-    await this.findLeaveEntitlement(id);
+    await this.findLeaveEntitlement(id, orgId);
     await this.db.delete(hrLeaveEntitlements).where(and(eq(hrLeaveEntitlements.id, id), eq(hrLeaveEntitlements.organizationId, orgId)));
     return { deleted: true };
   }
 
-  async getPayrollLockStage() {
-    return { stage: await this.payrollLockStage() };
+  async getPayrollLockStage(orgId: number) {
+    return { stage: await this.payrollLockStage(orgId) };
   }
 
-  async setPayrollLockStage(stage: string) {
+  async setPayrollLockStage(stage: string, orgId: number) {
     const value = String(stage) === "validated" ? "validated" : "paid";
-    // HR n'est pas (encore) scope par org : on cible la ligne org #1.
     const [row] = await this.db
       .select({ id: appSettings.id })
       .from(appSettings)
-      .where(eq(appSettings.organizationId, 1))
+      .where(eq(appSettings.organizationId, orgId))
       .orderBy(appSettings.id)
       .limit(1);
     if (row) {
       await this.db.update(appSettings).set({ payrollLockStage: value }).where(eq(appSettings.id, row.id));
     } else {
-      await this.db.insert(appSettings).values({ organizationId: 1, payrollLockStage: value });
+      await this.db.insert(appSettings).values({ organizationId: orgId, payrollLockStage: value });
     }
     return { stage: value };
   }

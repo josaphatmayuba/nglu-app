@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable } from "@nestjs/common";
+import { ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { sql, type SQL } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
 import type { Database } from "../database/types";
@@ -77,15 +77,20 @@ export class ChatService {
                 AND NOT EXISTS (SELECT 1 FROM journal_message_reads r WHERE r.message_id = jm.id AND r.user_id = ${userId})) AS unread
       FROM chat_channels c
       LEFT JOIN chat_channel_members m ON m.channel_id = c.id AND m.user_id = ${userId}
-      WHERE c.status = 1 AND (c.is_default = 1 OR m.user_id IS NOT NULL)
+      WHERE c.status = 1 AND c.organization_id = ${this.userOrg(userId)} AND (c.is_default = 1 OR m.user_id IS NOT NULL)
       ORDER BY c.is_default DESC, c.name
     `);
   }
 
-  async getAllChannels() {
+  /** Sous-requete : organisation de l'utilisateur (isolation multi-organisation des salons). */
+  private userOrg(userId: number) {
+    return sql`(SELECT uo.organization_id FROM users uo WHERE uo.id = ${userId} LIMIT 1)`;
+  }
+
+  async getAllChannels(userId: number) {
     return this.rows(sql`
       SELECT id, slug, name, description, icon, color, is_default, created_at
-      FROM chat_channels WHERE status = 1 ORDER BY name
+      FROM chat_channels WHERE status = 1 AND organization_id = ${this.userOrg(userId)} ORDER BY name
     `);
   }
 
@@ -94,21 +99,32 @@ export class ChatService {
     icon?: string; color?: string; isDefault?: boolean; createdBy: number;
   }) {
     const insertId = await this.insert(sql`
-      INSERT INTO chat_channels (slug, name, description, icon, color, is_default, created_by)
+      INSERT INTO chat_channels (slug, name, description, icon, color, is_default, created_by, organization_id)
       VALUES (${data.slug}, ${data.name}, ${data.description ?? null}, ${data.icon ?? null},
-        ${data.color ?? "#6366f1"}, ${data.isDefault ? 1 : 0}, ${data.createdBy})
+        ${data.color ?? "#6366f1"}, ${data.isDefault ? 1 : 0}, ${data.createdBy}, ${this.userOrg(data.createdBy)})
     `);
     await this.joinChannel(insertId, data.createdBy, "admin");
     return { id: insertId, ...data };
   }
 
+  /** 404 si le salon n'est pas de l'organisation de l'utilisateur. */
+  private async assertChannelInOrg(channelId: number, userId: number) {
+    const row = await this.row(sql`
+      SELECT c.id FROM chat_channels c
+      WHERE c.id = ${channelId} AND c.status = 1 AND c.organization_id = ${this.userOrg(userId)} LIMIT 1
+    `);
+    if (!row) throw new NotFoundException("Channel not found.");
+  }
+
   async joinChannel(channelId: number, userId: number, role = "member") {
+    await this.assertChannelInOrg(channelId, userId);
     await this.db.execute(sql`
       INSERT IGNORE INTO chat_channel_members (channel_id, user_id, role) VALUES (${channelId}, ${userId}, ${role})
     `);
   }
 
-  async getChannelMembers(channelId: number) {
+  async getChannelMembers(channelId: number, userId: number) {
+    await this.assertChannelInOrg(channelId, userId);
     return this.rows(sql`
       SELECT m.user_id, m.role, m.joined_at, u.firstName, u.lastName, u.email
       FROM chat_channel_members m
@@ -367,6 +383,7 @@ export class ChatService {
       LEFT JOIN chat_channel_members m ON m.channel_id = c.id AND m.user_id = ${userId}
       WHERE c.id = ${channelId}
         AND c.status = 1
+        AND c.organization_id = ${this.userOrg(userId)}
         AND (c.is_default = 1 OR m.user_id IS NOT NULL)
       LIMIT 1
     `);

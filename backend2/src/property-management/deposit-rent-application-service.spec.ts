@@ -145,7 +145,7 @@ describe("applyDepositToRent", () => {
     const { svc, rec } = makeSvc({ queue: [[DEP], [{ id: 77 }]] });
     const res = await call(svc);
     expect(res.replayed).toBe(true);
-    expect(svc.findPayment).toHaveBeenCalledWith(77);
+    expect(svc.findPayment).toHaveBeenCalledWith(77, 1);
     expect(rec.inserts).toHaveLength(0);
     expect(rec.sets).toHaveLength(0);
   });

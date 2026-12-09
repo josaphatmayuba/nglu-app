@@ -35,7 +35,7 @@ import { UpdateUserDto } from "./dto/update-user.dto";
 export type UserCaller = { sub?: number; roleId?: number };
 
 // Roles plateforme : jamais attribuables par une organisation cliente.
-const PLATFORM_ROLES = new Set(["super_owner", "super-admin"]);
+export const PLATFORM_ROLES = new Set(["super_owner", "super-admin"]);
 
 // Champs qu un utilisateur sans « update-user » peut modifier sur son propre profil.
 const SELF_EDITABLE_FIELDS = new Set([
@@ -221,7 +221,7 @@ export class UsersService {
       reservedEmails: reservedEmailRows.map((row) => row.email).filter((email): email is string => Boolean(email)),
     });
 
-    const hash = await bcrypt.hash(dto.password, 10);
+    const hash = await bcrypt.hash(dto.password, 12);
 
     const employeeId = dto.employeeId || (await this.nextEmployeeId(dto.joinDate));
     let result: { insertId?: number | bigint };
@@ -280,7 +280,7 @@ export class UsersService {
     const updateData: Record<string, unknown> = { ...dto };
 
     if (dto.password) {
-      updateData["password"] = await bcrypt.hash(dto.password, 10);
+      updateData["password"] = await bcrypt.hash(dto.password, 12);
     } else {
       delete updateData["password"];
     }
@@ -332,7 +332,7 @@ export class UsersService {
 
   // Le role attribue doit appartenir a l organisation ; les roles plateforme
   // (super_owner, super-admin) ne sont attribuables que par le super_owner.
-  private async assertAssignableRole(
+  async assertAssignableRole(
     roleId: number | undefined,
     orgId: number,
     caller: UserCaller,

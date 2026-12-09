@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   Param,
@@ -20,6 +21,7 @@ import {
   ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
 import type { Request, Response } from "express";
+import { env } from "../config/env";
 import { AuthService } from "./auth.service";
 import { AuthResponseDto } from "./dto/auth-response.dto";
 import { LoginDto } from "./dto/login.dto";
@@ -63,13 +65,48 @@ class ResetPasswordDto {
 }
 
 // SCRUM-121: shared cookie options so login / mfa / refresh stay in sync.
-const REFRESH_COOKIE_OPTS = {
-  httpOnly: true,
-  sameSite: "none" as const,
-  secure: true,
-  path: "/",
-  maxAge: 7 * 24 * 60 * 60 * 1000,
-};
+// SameSite=Lax par defaut (les fronts web passent par le meme origine via nginx /api).
+// SameSite=None (+ Secure) uniquement pour les apps natives Capacitor, dont l origine
+// (https://localhost, capacitor://localhost) appelle l hote distant en cross-site.
+const NATIVE_ORIGINS = ["https://localhost", "capacitor://localhost"];
+
+function isNativeOrigin(req: Request): boolean {
+  const origin = String((req.headers as Record<string, string>).origin || "");
+  return NATIVE_ORIGINS.includes(origin);
+}
+
+function refreshCookieOpts(req: Request) {
+  const native = isNativeOrigin(req);
+  return {
+    httpOnly: true,
+    sameSite: (native ? "none" : "lax") as "none" | "lax",
+    secure: true,
+    path: "/",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+}
+
+// Controle d origine de la rotation du refresh token (defense CSRF) : sans en-tete
+// Origin/Referer (meme origine GET, clients natifs) on laisse passer ; sinon l origine
+// doit etre native, dans CORS_ORIGIN, identique a l hote, ou un hote avelomi.com.
+function isAllowedRefreshOrigin(req: Request): boolean {
+  const headers = req.headers as Record<string, string | undefined>;
+  const raw = headers.origin || headers.referer;
+  if (!raw) return true;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (NATIVE_ORIGINS.includes(u.origin)) return true;
+  const allowed = String(env.corsOrigin).split(",").map((x) => x.trim()).filter(Boolean);
+  if (allowed.includes(u.origin)) return true;
+  const host = String(headers["x-forwarded-host"] || headers.host || "").split(",")[0].trim().toLowerCase();
+  if (host && u.host.toLowerCase() === host) return true;
+  const h = u.hostname.toLowerCase();
+  return u.protocol === "https:" && (h === "avelomi.com" || h.endsWith(".avelomi.com"));
+}
 
 // Avelomi apps live on sub-domains (farmos/compta/domus/batipro/rh.avelomi.com)
 // and must SHARE the refresh cookie. A host-only cookie (the default) posted on
@@ -87,13 +124,16 @@ function cookieDomainFor(req: Request): string | undefined {
 
 function setRefreshCookie(req: Request, res: Response, token: string): void {
   const domain = cookieDomainFor(req);
-  res.cookie("refreshToken", token, domain ? { ...REFRESH_COOKIE_OPTS, domain } : REFRESH_COOKIE_OPTS);
+  const opts = refreshCookieOpts(req);
+  res.cookie("refreshToken", token, domain ? { ...opts, domain } : opts);
 }
 
 function clearRefreshCookie(req: Request, res: Response): void {
   const domain = cookieDomainFor(req);
   // The clear must target the same domain the cookie was set with, else it lingers.
-  res.clearCookie("refreshToken", domain ? { path: "/", domain } : { path: "/" });
+  // Memes attributs (SameSite/Secure) que la pose, sinon le navigateur ne remplace pas le cookie.
+  const { maxAge: _maxAge, ...opts } = refreshCookieOpts(req);
+  res.clearCookie("refreshToken", domain ? { ...opts, domain } : opts);
 }
 
 @ApiTags("auth")
@@ -187,6 +227,7 @@ export class AuthController {
   @ApiOkResponse({ schema: { example: { token: "new.access.token" } } })
   @Get("refresh-token")
   async refreshToken(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    if (!isAllowedRefreshOrigin(req)) throw new ForbiddenException("Origine non autorisée");
     const token: string | undefined = (req.cookies as Record<string, string>)["refreshToken"];
     if (!token) throw new UnauthorizedException("No refresh token");
     const ctx = {
@@ -248,6 +289,7 @@ export class AuthController {
 
   @ApiOperation({ summary: "Reset password using one-time token" })
   @ApiOkResponse({ schema: { example: { message: "Mot de passe réinitialisé." } } })
+  @Throttle({ default: { ttl: 3600000, limit: 10 } })
   @Post("reset-password")
   @HttpCode(200)
   async resetPassword(@Body() body: ResetPasswordDto, @Req() req: Request) {
@@ -305,6 +347,7 @@ export class AuthController {
 
   @ApiOperation({ summary: "Complete login with MFA code or recovery code" })
   @ApiOkResponse({ type: AuthResponseDto })
+  @Throttle({ default: { ttl: 60000, limit: 5 } })
   @Post("mfa/login")
   @HttpCode(200)
   async mfaLogin(@Body() body: MfaLoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -314,6 +357,7 @@ export class AuthController {
     };
 
     const { sub } = this.authService.verifyMfaToken(body.mfaToken);
+    await this.mfaService.assertNotLocked(sub);
     if (body.useRecovery) {
       await this.mfaService.verifyRecoveryCode(sub, body.code, ctx);
     } else {

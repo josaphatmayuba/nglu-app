@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
-import { desc, gte, like, sql } from "drizzle-orm";
+import { and, desc, eq, gte, like, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
-import { auditLog } from "../database/schema";
+import { auditLog, users } from "../database/schema";
 import type { Database } from "../database/types";
 
 /** Fields whose values are always replaced with [REDACTED] in audit metadata. */
@@ -64,22 +64,41 @@ export class AuditService {
     }
   }
 
-  async getLogs(opts: { page?: number; limit?: number; action?: string; startDate?: string } = {}) {
+  /** Journal d'audit de l'organisation : seules les actions d'utilisateurs de cette organisation sont visibles. */
+  async getLogs(orgId: number, opts: { page?: number; limit?: number; action?: string; startDate?: string } = {}) {
     const page = Math.max(1, opts.page ?? 1);
     const limit = Math.min(100, opts.limit ?? 50);
     const offset = (page - 1) * limit;
 
-    const conditions: ReturnType<typeof like>[] = [];
-    if (opts.action) conditions.push(like(auditLog.action, `%${opts.action}%`));
-    if (opts.startDate) conditions.push(gte(auditLog.createdAt, new Date(opts.startDate)));
-
-    const where = conditions.length > 0
-      ? (conditions.length === 1 ? conditions[0] : sql`${conditions[0]} AND ${conditions[1]}`)
-      : undefined;
+    const where = and(
+      eq(users.organizationId, orgId),
+      opts.action ? like(auditLog.action, `%${opts.action}%`) : undefined,
+      opts.startDate ? gte(auditLog.createdAt, new Date(opts.startDate)) : undefined,
+    );
 
     const [rows, [{ total }]] = await Promise.all([
-      this.db.select().from(auditLog).where(where).orderBy(desc(auditLog.createdAt)).limit(limit).offset(offset),
-      this.db.select({ total: sql<number>`COUNT(*)` }).from(auditLog).where(where),
+      this.db
+        .select({
+          id: auditLog.id,
+          userId: auditLog.userId,
+          action: auditLog.action,
+          target: auditLog.target,
+          ip: auditLog.ip,
+          userAgent: auditLog.userAgent,
+          metadata: auditLog.metadata,
+          createdAt: auditLog.createdAt,
+        })
+        .from(auditLog)
+        .innerJoin(users, eq(users.id, auditLog.userId))
+        .where(where)
+        .orderBy(desc(auditLog.createdAt))
+        .limit(limit)
+        .offset(offset),
+      this.db
+        .select({ total: sql<number>`COUNT(*)` })
+        .from(auditLog)
+        .innerJoin(users, eq(users.id, auditLog.userId))
+        .where(where),
     ]);
 
     return { data: rows, total: Number(total), page, limit };

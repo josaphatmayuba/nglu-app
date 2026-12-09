@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -14,12 +15,17 @@ import {
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
+import { plainToInstance } from "class-transformer";
+import { validate } from "class-validator";
 import { Request } from "express";
 import type { AuditContext } from "../audit/audit.service";
 import { CurrentOrg } from "../auth/decorators/current-org.decorator";
+import { CurrentRoleId } from "../auth/decorators/current-role-id.decorator";
+import { Permissions } from "../auth/decorators/permissions.decorator";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { PermissionsGuard } from "../auth/guards/permissions.guard";
 import { CreateRoleDto } from "./dto/create-role.dto";
-import { UpdateRoleDto } from "./dto/update-role.dto";
+import { DeleteManyRolesDto, UpdateRoleDto, UpdateRoleStatusDto } from "./dto/update-role.dto";
 import { RolesService } from "./roles.service";
 
 function auditCtx(req: Request): AuditContext {
@@ -31,7 +37,7 @@ function auditCtx(req: Request): AuditContext {
 @Throttle({ default: { ttl: 60000, limit: 30 } })
 @ApiTags("role")
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller("role")
 export class RolesController {
   constructor(private readonly rolesService: RolesService) {}
@@ -55,24 +61,55 @@ export class RolesController {
 
   @ApiOperation({ summary: "Create role (or query=createmany / query=deletemany)" })
   @ApiQuery({ name: "query", required: false, enum: ["createmany", "deletemany"] })
+  @Permissions("create-role", "delete-role")
   @Post()
   @HttpCode(201)
-  create(@Body() body: unknown, @Query("query") query: string | undefined, @Req() req: Request, @CurrentOrg() orgId: number) {
-    if (query === "deletemany") return this.rolesService.deleteMany(body as number[], orgId, auditCtx(req));
-    if (query === "createmany") return this.rolesService.createMany(body as CreateRoleDto[], orgId);
-    return this.rolesService.create(body as CreateRoleDto, orgId, auditCtx(req));
+  async create(
+    @Body() body: unknown,
+    @Query("query") query: string | undefined,
+    @Req() req: Request,
+    @CurrentOrg() orgId: number,
+    @CurrentRoleId() callerRoleId: number,
+  ) {
+    if (query === "deletemany") {
+      await this.rolesService.assertCallerPermission(callerRoleId, "delete-role");
+      const ids = await validateBody(DeleteManyRolesDto, { ids: body });
+      return this.rolesService.deleteMany(ids.ids, orgId, auditCtx(req));
+    }
+    await this.rolesService.assertCallerPermission(callerRoleId, "create-role");
+    if (query === "createmany") {
+      if (!Array.isArray(body) || body.length > 200) throw new BadRequestException("Liste de rôles invalide.");
+      const items: CreateRoleDto[] = [];
+      for (const item of body) items.push(await validateBody(CreateRoleDto, item));
+      return this.rolesService.createMany(items, orgId);
+    }
+    return this.rolesService.create(await validateBody(CreateRoleDto, body), orgId, auditCtx(req));
   }
 
   @ApiOperation({ summary: "Update role" })
+  @Permissions("update-role")
   @Put(":id")
   update(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateRoleDto, @Req() req: Request, @CurrentOrg() orgId: number) {
     return this.rolesService.update(id, body, orgId, auditCtx(req));
   }
 
   @ApiOperation({ summary: "Soft delete role (update status)" })
+  @Permissions("delete-role", "update-role")
   @Patch(":id")
   @HttpCode(200)
-  remove(@Param("id", ParseIntPipe) id: number, @Body("status") status: string, @Req() req: Request, @CurrentOrg() orgId: number) {
-    return this.rolesService.remove(id, status, orgId, auditCtx(req));
+  remove(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateRoleStatusDto, @Req() req: Request, @CurrentOrg() orgId: number) {
+    return this.rolesService.remove(id, body.status, orgId, auditCtx(req));
   }
+}
+
+// Le body de POST /role est polymorphe (un role, une liste, des ids) : il est valide
+// a la main avec class-validator (whitelist + forbidNonWhitelisted).
+async function validateBody<T extends object>(cls: new () => T, plain: unknown): Promise<T> {
+  if (plain === null || typeof plain !== "object") throw new BadRequestException("Corps de requête invalide.");
+  const inst = plainToInstance(cls, plain);
+  const errors = await validate(inst, { whitelist: true, forbidNonWhitelisted: true });
+  if (errors.length) {
+    throw new BadRequestException(errors.flatMap((e) => Object.values(e.constraints ?? {})));
+  }
+  return inst;
 }

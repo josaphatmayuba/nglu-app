@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { env } from "../config/env";
-import { randomUUID } from "crypto";
+import { randomBytes, randomInt, randomUUID } from "crypto";
 import { computeLotBenchmarks } from "./farmos-benchmarks";
 import { and, desc, eq, gte, inArray, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
 import { DRIZZLE } from "../database/database.constants";
-import { UsersService } from "../users/users.service";
+import { PLATFORM_ROLES, UsersService, type UserCaller } from "../users/users.service";
 import { roles, subAccounts } from "../database/schema";
 import { departments, designations, farmosAiInsights, farmosAnimalHealthObservations, farmosAnimalPhotos, farmosAnimals, farmosAnimalStatusHistory, farmosBatchAdjustments, farmosBoxes, farmosBuildings, farmosDocuments, farmosDiseases, farmosDiseaseMedicines, farmosExpenses, farmosFarms, farmosFeedForecasts, farmosLandFeatures, farmosLookups, farmosMedicines, farmosMortalityEvents, farmosPriceList, farmosProductionLogs, farmosReproductionEvents, farmosSales, farmosFieldNotes, farmosSavedReports, farmosSemenStraws, farmosSpeciesAssignments, farmosTasks, farmosTreatments, farmosVaccinations, farmosVaccines, farmosVetExams, farmosVetPrescriptions, farmosWeighings, farmosWorkLogs, farmosZones, suppliers, transactions, transactionTypes, users } from "../database/schema";
 import type { Database } from "../database/types";
@@ -451,6 +451,7 @@ export class FarmosService {
   async createFarmosStaff(
     input: { firstName?: string; lastName?: string; email: string; designation: string; phone?: string; password?: string },
     orgId: number,
+    caller: UserCaller = {},
   ) {
     if (!input.email) throw new BadRequestException("Email requis.");
     if (!input.designation) throw new BadRequestException("Désignation (rôle métier) requise.");
@@ -478,16 +479,21 @@ export class FarmosService {
     }
 
     // Pick a sensible default role (manager > salesman > first non super-admin).
-    const roleRows = await this.db.select({ id: roles.id, name: roles.name }).from(roles);
-    const pickRole = (name: string) => roleRows.find((r) => (r.name || "").toLowerCase() === name)?.id;
-    const roleId = pickRole("manager") || pickRole("salesman") || roleRows.find((r) => (r.name || "").toLowerCase() !== "super-admin")?.id;
+    // Roles de l organisation uniquement, actifs, hors roles systeme/plateforme.
+    const roleRows = await this.db
+      .select({ id: roles.id, name: roles.name })
+      .from(roles)
+      .where(and(eq(roles.organizationId, orgId), eq(roles.status, "true"), eq(roles.isSystem, 0)));
+    const assignable = roleRows.filter((r) => !PLATFORM_ROLES.has(r.name || ""));
+    const pickRole = (name: string) => assignable.find((r) => (r.name || "").toLowerCase() === name)?.id;
+    const roleId = pickRole("manager") || pickRole("salesman") || assignable[0]?.id;
     if (!roleId) throw new BadRequestException("Aucun rôle CRM disponible pour assigner l'employé.");
 
     // Username from email local-part; password generated if not provided.
     const username = (input.email.split("@")[0] || `user-${Date.now()}`).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
     const generatedPassword = input.password && input.password.length >= 12
       ? input.password
-      : `Farm${Math.random().toString(36).slice(2, 10)}${Math.floor(Math.random() * 9000 + 1000)}!`;
+      : `Farm${randomBytes(9).toString("base64url")}${randomInt(1000, 10000)}!`;
 
     const created = await this.usersService.create({
       firstName: input.firstName,
@@ -501,14 +507,14 @@ export class FarmosService {
       departmentId: dept.id,
       organizationId: orgId,
       status: "true",
-    } as any, orgId, {});
+    } as any, orgId, {}, caller);
 
     await this.publishFarmosUpdate("createFarmosStaff", ["staff"], "created", created?.id ?? input.email, orgId);
     return { user: created, generatedPassword: input.password ? null : generatedPassword };
   }
 
   // Modifie un employé FarmOS (nom, téléphone, désignation/rôle métier).
-  async updateFarmosStaff(id: number, input: UpdateFarmosStaffDto, orgId: number) {
+  async updateFarmosStaff(id: number, input: UpdateFarmosStaffDto, orgId: number, caller: UserCaller = {}) {
     const [existing] = await this.db.select({ id: users.id }).from(users)
       .where(and(eq(users.id, id), eq(users.organizationId, orgId))).limit(1);
     if (!existing) throw new NotFoundException("Employé introuvable.");
@@ -527,9 +533,8 @@ export class FarmosService {
       patch.designationId = designationId;
     }
     if (input.role_id !== undefined && input.role_id != null) {
-      // Vérifie que le rôle existe avant de l'assigner (permissions de l'employé).
-      const [r] = await this.db.select({ id: roles.id }).from(roles).where(eq(roles.id, input.role_id)).limit(1);
-      if (!r) throw new BadRequestException("Rôle introuvable.");
+      // Rôle de la même organisation, actif, et non plateforme sauf super_owner.
+      await this.usersService.assertAssignableRole(input.role_id, orgId, caller);
       patch.roleId = input.role_id;
     }
     if (Object.keys(patch).length > 0) {
@@ -561,12 +566,12 @@ export class FarmosService {
 
   // Rôles assignables à un employé (gestion des permissions). On expose tous les
   // rôles actifs sauf super-admin (non assignable depuis FarmOS).
-  async listAssignableRoles() {
+  async listAssignableRoles(orgId: number) {
     const rows = await this.db
       .select({ id: roles.id, name: roles.name })
       .from(roles)
-      .where(eq(roles.status, "true"));
-    return rows.filter((r) => (r.name || "").toLowerCase() !== "super-admin");
+      .where(and(eq(roles.status, "true"), eq(roles.organizationId, orgId)));
+    return rows.filter((r) => !PLATFORM_ROLES.has(r.name || "") && (r.name || "").toLowerCase() !== "super-admin");
   }
 
   // ─── Animals ─────────────────────────────────────────────────────────────
