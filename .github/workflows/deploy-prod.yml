@@ -298,7 +298,7 @@ jobs:
           set -euo pipefail
           $SCP scripts/ci/ensure-shared-minio.sh $SERVER:$APP/
           $SSH $SERVER "cd $APP && sh ensure-shared-minio.sh nglu_prod_backend2"
-          $SSH $SERVER "cd $APP && docker compose -p nglu_prod -f docker-compose.prod.yml ps"
+          $SSH $SERVER "cd $APP && docker compose -p nglu_prod -f docker-compose.prod.yml --env-file .env.prod ps"
 
   middleware-prod:
     needs: [changes, backend2-prod]
@@ -333,7 +333,7 @@ jobs:
           SERVER: ${{ env.ONGD_SERVER }}
         run: |
           set -euo pipefail
-          $SSH $SERVER "cd $APP && docker compose -p nglu_prod -f docker-compose.prod.yml ps"
+          $SSH $SERVER "cd $APP && docker compose -p nglu_prod -f docker-compose.prod.yml --env-file .env.prod ps"
 
   # ────────── Apps statiques → prod : build UNE fois, 2 serveurs ──────────
   static-prod:
@@ -521,7 +521,7 @@ jobs:
           set -euo pipefail
           $SCP scripts/ci/ensure-shared-minio.sh $SERVER:$APP/
           $SSH $SERVER "cd $APP && sh ensure-shared-minio.sh nglu_prod_backend2"
-          $SSH $SERVER "cd $APP && D=docker; docker ps >/dev/null 2>&1 || D='sudo -n docker'; \$D compose -p nglu_prod -f docker-compose.prod.yml ps"
+          $SSH $SERVER "cd $APP && D=docker; docker ps >/dev/null 2>&1 || D='sudo -n docker'; \$D compose -p nglu_prod -f docker-compose.prod.yml --env-file .env.prod ps"
 
   middleware-avelomi-prod:
     needs: [changes, backend2-avelomi-prod]
@@ -566,7 +566,7 @@ jobs:
           SERVER: ${{ env.AVELOMI_SERVER }}
         run: |
           set -euo pipefail
-          $SSH $SERVER "cd $APP && D=docker; docker ps >/dev/null 2>&1 || D='sudo -n docker'; \$D compose -p nglu_prod -f docker-compose.prod.yml ps"
+          $SSH $SERVER "cd $APP && D=docker; docker ps >/dev/null 2>&1 || D='sudo -n docker'; \$D compose -p nglu_prod -f docker-compose.prod.yml --env-file .env.prod ps"
 
   # Frontend Avelomi : build separe (VITE_* pointent avelomi.com + signup active).
   frontend-avelomi-prod:
