@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **sécurité : lot 1 (v3.298.20).** Rôles et role-permissions : permissions create/update/delete-role + update/delete-rolePermission, DTO validés, isolation par organisation, rôles système intouchables (suppression rolePermission reste physique : table de liaison sans status). FarmOS staff : rôle assigné contrôlé (org, rôle plateforme), rôle par défaut filtré par org, mot de passe généré par crypto. MFA login : throttle 5/min + blocage après 5 échecs/10 min (audit_log) ; throttle reset-password. JwtAuthGuard refuse un token sans jti. bcrypt coût 12 pour les nouveaux hash (anciens hash valides).
 - **feat(batipro): releve - apports annules masques par defaut (v3.298.15).** La paire apport + annulation (solde inchange) n apparait plus ; case « Voir les apports annules (n) » pour les afficher (`show_cancelled=1`, releve interne et lien proprietaire ; `cancelled_funds_hidden` dans la reponse).
 - **fix(batipro): fenetre Regler - montant par defaut sans artefact flottant (v3.298.18).** Le solde dû pre-rempli affichait 13.450000000000001 ; arrondi au centime a l initialisation.
 - **fix(batipro): apercu chantier plante (v3.298.16).** « TypeError: U is not a function » sur tout projet avec honoraires : la constante locale `feeLabel` masquait la fonction `feeLabel(f)` ; renommee `feeBalanceLabel`.
