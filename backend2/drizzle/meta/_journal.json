@@ -2304,6 +2304,13 @@
       "when": 1784880000000,
       "tag": "0354_maintenance_work_category",
       "breakpoints": true
+    },
+    {
+      "idx": 329,
+      "version": "5",
+      "when": 1784966400000,
+      "tag": "0355_security_lot2_hr_perms_org_scope",
+      "breakpoints": true
     }
   ]
 }

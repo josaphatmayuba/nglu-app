@@ -3,6 +3,8 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
 import { IsEmail } from "class-validator";
 import type { Request } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { PermissionsGuard } from "../auth/guards/permissions.guard";
+import { Permissions } from "../auth/decorators/permissions.decorator";
 import { SystemEmailService } from "./system-email.service";
 
 class TestEmailDto {
@@ -12,11 +14,12 @@ class TestEmailDto {
 
 @ApiTags("system-email")
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller("system-email")
 export class SystemEmailController {
   constructor(private readonly emails: SystemEmailService) {}
 
+  @Permissions("update-emailConfig")
   @Post("test")
   @ApiOperation({ summary: "Send a system email test from the configured noreply mailbox" })
   sendTest(@Body() body: TestEmailDto, @Req() req: Request) {

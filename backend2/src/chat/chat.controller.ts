@@ -43,7 +43,7 @@ export class ChatController {
   }
 
   @Get("channels/all")
-  getAllChannels() { return this.svc.getAllChannels(); }
+  getAllChannels(@CurrentUserId() userId: number) { return this.svc.getAllChannels(userId); }
 
   @Post("channels")
   @ApiOperation({ summary: "Créer un channel" })
@@ -60,8 +60,8 @@ export class ChatController {
   }
 
   @Get("channels/:id/members")
-  getMembers(@Param("id", ParseIntPipe) id: number) {
-    return this.svc.getChannelMembers(id);
+  getMembers(@Param("id", ParseIntPipe) id: number, @CurrentUserId() userId: number) {
+    return this.svc.getChannelMembers(id, userId);
   }
 
   @Get("channels/:id/discussion")

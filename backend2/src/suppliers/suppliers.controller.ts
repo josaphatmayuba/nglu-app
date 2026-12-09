@@ -8,17 +8,20 @@ import {
 } from "./dto/supplier.dto";
 import { CurrentOrg } from "../auth/decorators/current-org.decorator";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { PermissionsGuard } from "../auth/guards/permissions.guard";
+import { Permissions } from "../auth/decorators/permissions.decorator";
 import { SuppliersService } from "./suppliers.service";
 
 @ApiTags("supplier")
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller("supplier")
 export class SuppliersController {
   constructor(private readonly suppliersService: SuppliersService) {}
 
   @ApiOperation({ summary: "Create a supplier" })
   @ApiCreatedResponse({ description: "Created supplier" })
+  @Permissions("create-supplier")
   @Post()
   create(@Body() body: CreateSupplierDto, @CurrentOrg() orgId: number) {
     return this.suppliersService.create(body, orgId);
@@ -40,6 +43,7 @@ export class SuppliersController {
 
   @ApiOperation({ summary: "Update one supplier" })
   @ApiParam({ name: "id", example: 1, type: Number })
+  @Permissions("update-supplier")
   @Put(":id")
   update(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateSupplierDto, @CurrentOrg() orgId: number) {
     return this.suppliersService.update(id, body, orgId);
@@ -47,6 +51,7 @@ export class SuppliersController {
 
   @ApiOperation({ summary: "Update supplier status, compatible with Laravel delete route" })
   @ApiParam({ name: "id", example: 1, type: Number })
+  @Permissions("update-supplier")
   @Patch(":id")
   updateStatus(
     @Param("id", ParseIntPipe) id: number,

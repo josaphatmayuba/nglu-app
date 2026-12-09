@@ -1,6 +1,7 @@
 import { Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Query, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { SuperOwnerGuard } from "../auth/guards/super-owner.guard";
 import { MigrationService } from "./migration.service";
 
 // Migration Cockpit — API LECTURE SEULE pour piloter/contrôler la migration
@@ -8,7 +9,8 @@ import { MigrationService } from "./migration.service";
 // middleware requise). Le RUN reste manuel (Python).
 @ApiTags("migration")
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+// Cockpit de migration legacy : reserve au proprietaire de la plateforme (expose des donnees de toutes les organisations).
+@UseGuards(JwtAuthGuard, SuperOwnerGuard)
 @Controller("migration")
 export class MigrationController {
   constructor(private readonly migrationService: MigrationService) {}

@@ -457,8 +457,8 @@ async function seedHealthGuidelines() {
     );
     if (Array.isArray(row) && row.length) continue;
     await db.execute(sql`
-      INSERT INTO journal_events (title, event_type, source_module, importance, event_date, description, created_by, status)
-      VALUES (${title}, 'note', 'farmos', 'haute', CURDATE(), ${g.consigne}, NULL, 1)
+      INSERT INTO journal_events (organization_id, title, event_type, source_module, importance, event_date, description, created_by, status)
+      VALUES (1, ${title}, 'note', 'farmos', 'haute', CURDATE(), ${g.consigne}, NULL, 1)
     `);
     created++;
   }

@@ -22,6 +22,8 @@ import {
 } from "@nestjs/swagger";
 import { CurrentOrg } from "../auth/decorators/current-org.decorator";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { PermissionsGuard } from "../auth/guards/permissions.guard";
+import { Permissions } from "../auth/decorators/permissions.decorator";
 import { MessageResponseDto } from "../shared/dto/message-response.dto";
 import { CreateTransactionTypeDto } from "./dto/create-transaction-type.dto";
 import { TransactionTypeResponseDto } from "./dto/transaction-type-response.dto";
@@ -30,7 +32,7 @@ import { TransactionTypesService } from "./transaction-types.service";
 
 @ApiTags("transaction-type")
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller("transaction-type")
 export class TransactionTypesController {
   constructor(private readonly transactionTypesService: TransactionTypesService) {}
@@ -44,6 +46,7 @@ export class TransactionTypesController {
 
   @ApiOperation({ summary: "Create a transaction type" })
   @ApiCreatedResponse({ type: TransactionTypeResponseDto })
+  @Permissions("create-transactionType")
   @Post()
   create(@Body() body: CreateTransactionTypeDto, @CurrentOrg() org: number) {
     return this.transactionTypesService.create(body, org);
@@ -62,6 +65,7 @@ export class TransactionTypesController {
   @ApiParam({ name: "id", example: 1, type: Number })
   @ApiOkResponse({ type: TransactionTypeResponseDto })
   @ApiNotFoundResponse({ description: "Transaction type not found." })
+  @Permissions("update-transactionType")
   @Put(":id")
   update(@Param("id", ParseIntPipe) id: number, @Body() body: UpdateTransactionTypeDto, @CurrentOrg() org: number) {
     return this.transactionTypesService.update(id, body, org);
@@ -71,6 +75,7 @@ export class TransactionTypesController {
   @ApiParam({ name: "id", example: 1, type: Number })
   @ApiOkResponse({ type: MessageResponseDto })
   @ApiNotFoundResponse({ description: "Transaction type not found." })
+  @Permissions("update-transactionType")
   @Patch(":id")
   @HttpCode(200)
   remove(@Param("id", ParseIntPipe) id: number, @CurrentOrg() org: number) {
@@ -81,6 +86,7 @@ export class TransactionTypesController {
   @ApiParam({ name: "id", example: 1, type: Number })
   @ApiOkResponse({ type: MessageResponseDto })
   @ApiNotFoundResponse({ description: "Transaction type not found." })
+  @Permissions("delete-transactionType")
   @Delete(":id")
   @HttpCode(200)
   delete(@Param("id", ParseIntPipe) id: number, @CurrentOrg() org: number) {

@@ -31,6 +31,7 @@ import {
   HrTrainingSessionController,
 } from "./hr.controller";
 import { HrService } from "./hr.service";
+import { HrAccessService } from "./hr-access.service";
 import { ObjectStorageService } from "../property-management/object-storage.service";
 
 @Module({
@@ -61,6 +62,6 @@ import { ObjectStorageService } from "../property-management/object-storage.serv
     HrAiController,
     HrEmployeesController,
   ],
-  providers: [HrService, ObjectStorageService],
+  providers: [HrService, HrAccessService, ObjectStorageService],
 })
 export class HrModule {}

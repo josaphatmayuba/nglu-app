@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { and, count, desc, eq, gte, inArray, like, lte, or, sql, sum } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { money } from "../common/invoice-money.util";
@@ -25,6 +25,8 @@ const creditAccount = alias(subAccounts, "creditAccount");
 
 @Injectable()
 export class TransactionsService {
+  private readonly logger = new Logger(TransactionsService.name);
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly ledger: LedgerService,
@@ -105,7 +107,8 @@ export class TransactionsService {
         if ((res as any)?.idempotent) skipped++;
         else posted++;
       } catch (e) {
-        errors.push({ id: r.id, message: (e as Error).message });
+        this.logger.warn(`Comptabilisation transaction ${r.id} impossible: ${(e as Error)?.message}`);
+        errors.push({ id: r.id, message: "Comptabilisation impossible pour cette transaction." });
       }
     }
     return { total: rows.length, posted, skipped, errors };

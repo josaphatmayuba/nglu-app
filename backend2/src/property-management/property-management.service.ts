@@ -1940,7 +1940,7 @@ export class PropertyManagementService implements OnModuleInit {
 
     const propertyId = Number(result.insertId);
     await this.publishPropertyUpdate("created", propertyId, { propertyId });
-    return this.findProperty(propertyId);
+    return this.findProperty(propertyId, orgId);
   }
 
   async updateProperty(id: number, input: UpdatePropertyDto, orgId: number) {
@@ -1998,7 +1998,7 @@ export class PropertyManagementService implements OnModuleInit {
       .where(and(eq(realEstateProperties.id, id), eq(realEstateProperties.organizationId, orgId)));
 
     await this.publishPropertyUpdate("updated", id, { propertyId: id });
-    return this.findProperty(id);
+    return this.findProperty(id, orgId);
   }
 
   async deleteProperty(id: number, orgId: number) {
@@ -2099,7 +2099,7 @@ export class PropertyManagementService implements OnModuleInit {
     });
     const unitId = Number(result.insertId);
     await this.publishUnitUpdate("created", unitId, { propertyId: input.propertyId, unitId });
-    return this.findUnit(unitId);
+    return this.findUnit(unitId, orgId);
   }
 
   async updateUnit(id: number, input: UpdateUnitDto, orgId: number) {
@@ -2133,7 +2133,7 @@ export class PropertyManagementService implements OnModuleInit {
       })
       .where(and(eq(realEstateUnits.id, id), eq(realEstateUnits.organizationId, orgId)));
     await this.publishUnitUpdate("updated", id, { propertyId: input.propertyId ?? null, unitId: id });
-    return this.findUnit(id);
+    return this.findUnit(id, orgId);
   }
 
   async deleteUnit(id: number, orgId: number) {
@@ -3579,7 +3579,7 @@ export class PropertyManagementService implements OnModuleInit {
     // proprietaire du bien. Best-effort, jamais bloquant pour le paiement.
     await this.ownerNotifications.notifyPaymentReceivedTenant(paymentId, Number(lease.id), payAmount, orgId);
     await this.ownerNotifications.notifyPaymentReceived(paymentId, Number(lease.id), payAmount, orgId);
-    const created = await this.findPayment(paymentId);
+    const created = await this.findPayment(paymentId, orgId);
     // Imputation manuelle demandee mais echouee apres la compta : signalee au client (pas seulement loguee).
     const withSyndic = syndic ? { ...(created as any), syndic } : created;
     return allocationWarning && input.allocationMode === "manual" ? { ...(withSyndic as any), allocationWarning } : withSyndic;
@@ -3626,7 +3626,7 @@ export class PropertyManagementService implements OnModuleInit {
     });
     // Best-effort, jamais bloquant pour le refus.
     await this.ownerNotifications.notifyProofRejectedTenant(paymentId, Number(lease.id), reason, orgId);
-    return this.findPayment(paymentId);
+    return this.findPayment(paymentId, orgId);
   }
 
   // Genere les echeances de loyer manquantes d'un bail (baux crees
@@ -4178,7 +4178,7 @@ export class PropertyManagementService implements OnModuleInit {
         .limit(1);
       if (dupe.length) {
         this.logger.warn(`confirmPending #${paymentId}: rejeu => paiement #${dupe[0].id}, aucune ecriture.`);
-        return this.findPayment(dupe[0].id);
+        return this.findPayment(dupe[0].id, orgId);
       }
       return await this.confirmPendingPaymentCore(paymentId, input, orgId, proof, publicApiBase, userId);
     } finally {
@@ -4378,7 +4378,7 @@ export class PropertyManagementService implements OnModuleInit {
     // proprietaire du bien. Best-effort, jamais bloquant pour le paiement.
     await this.ownerNotifications.notifyPaymentReceivedTenant(effectiveId, Number(lease.id), payAmount, orgId);
     await this.ownerNotifications.notifyPaymentReceived(effectiveId, Number(lease.id), payAmount, orgId);
-    return this.findPayment(effectiveId);
+    return this.findPayment(effectiveId, orgId);
   }
 
   // ─── Caution / dépôt de garantie ────────────────────────────────────────────
@@ -4958,7 +4958,7 @@ export class PropertyManagementService implements OnModuleInit {
       .limit(1);
     if (recent) {
       return {
-        payment: await this.findPayment(Number(recent.id)),
+        payment: await this.findPayment(Number(recent.id), orgId),
         deposit: this.depositSummary(dep, ctx.rentApplied, decimals),
         allocations: [],
         warnings: [],
@@ -5082,7 +5082,7 @@ export class PropertyManagementService implements OnModuleInit {
       sms = { requested: true, sent: res?.sent ?? 0 };
     }
     return {
-      payment: await this.findPayment(paymentId!),
+      payment: await this.findPayment(paymentId!, orgId),
       deposit,
       allocations: plan.allocations,
       warnings,
@@ -5330,7 +5330,7 @@ export class PropertyManagementService implements OnModuleInit {
         ))
         .limit(1);
       if (recent) {
-        return { payment: await this.findPayment(Number(recent.id)), retention: summary(0), allocations: [], payable: null, warnings: [], replayed: true };
+        return { payment: await this.findPayment(Number(recent.id), orgId), retention: summary(0), allocations: [], payable: null, warnings: [], replayed: true };
       }
     } else {
       const [recent] = await this.db
@@ -5504,7 +5504,7 @@ export class PropertyManagementService implements OnModuleInit {
       if (w) warnings.push(w);
     }
     return {
-      payment: paymentId ? await this.findPayment(paymentId) : null,
+      payment: paymentId ? await this.findPayment(paymentId, orgId) : null,
       retention: summary(total),
       allocations: plan?.allocations ?? [],
       payable: payableTxId ? { transactionId: payableTxId, amount: payable, label: payableLabel } : null,
@@ -7031,13 +7031,18 @@ export class PropertyManagementService implements OnModuleInit {
     return { message: "Maintenance request deleted successfully." };
   }
 
-  async findProperty(id: number) {
+  async findProperty(id: number, orgId: number, propertyScope: "all" | number[] = "all") {
     const rows = await this.db
       .select()
       .from(realEstateProperties)
-      .where(and(eq(realEstateProperties.id, id), ne(realEstateProperties.status, "false")))
+      .where(and(
+        eq(realEstateProperties.id, id),
+        eq(realEstateProperties.organizationId, orgId),
+        ne(realEstateProperties.status, "false"),
+      ))
       .limit(1);
     if (!rows.length) throw new NotFoundException("Property not found.");
+    this.ensurePropertyInScope(id, propertyScope);
     return rows[0];
   }
 
@@ -7112,7 +7117,7 @@ export class PropertyManagementService implements OnModuleInit {
     return String(maxCode + 1);
   }
 
-  async findUnit(id: number) {
+  async findUnit(id: number, orgId: number, propertyScope: "all" | number[] = "all") {
     const rows = await this.db
       .select({
         id: realEstateUnits.id,
@@ -7142,6 +7147,8 @@ export class PropertyManagementService implements OnModuleInit {
       .leftJoin(unitCurrency, eq(unitCurrency.id, realEstateUnits.currencyId))
       .where(and(
         eq(realEstateUnits.id, id),
+        eq(realEstateUnits.organizationId, orgId),
+        eq(realEstateProperties.organizationId, orgId),
         ne(realEstateUnits.status, "false"),
         eq(realEstateUnits.isActive, 1),
         ne(realEstateProperties.status, "false"),
@@ -7149,6 +7156,7 @@ export class PropertyManagementService implements OnModuleInit {
       ))
       .limit(1);
     if (!rows.length) throw new NotFoundException("Unit not found.");
+    this.ensurePropertyInScope(Number((rows[0] as any).propertyId), propertyScope);
     return rows[0];
   }
 
@@ -8171,8 +8179,8 @@ export class PropertyManagementService implements OnModuleInit {
     return { rentEntryId: posted?.id ? Number(posted.id) : null, originalEntryId: entry ? Number(entry.id) : null, reversedOriginal };
   }
 
-  async findPayment(id: number) {
-    const rows = await this.paymentQuery(id).limit(1);
+  async findPayment(id: number, orgId: number, propertyScope: "all" | number[] = "all") {
+    const rows = await this.paymentQuery(id, orgId, propertyScope).limit(1);
     if (!rows.length) throw new NotFoundException("Payment not found.");
     return this.decoratePaymentRow(rows[0]);
   }
