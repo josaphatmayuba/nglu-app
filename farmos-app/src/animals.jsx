@@ -30,6 +30,9 @@ import { animalStatusColor, animalStatusLabel, isDeceasedStatus, isSaleLockedAni
 import QRCode from "qrcode";
 import { SectionLoader } from "./loading.jsx";
 
+// Echappement HTML pour le gabarit d'impression (window.document.write).
+const escapeHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
 const FIELD_DEFS = {
   // generic
   tag:       { fr: "ID / Numéro",       en: "ID / Tag",          icon: "qr",     type: "text"   },
@@ -3243,7 +3246,7 @@ const QrPrintModal = ({ lang, animal, sp, onClose }) => {
     if (!w) return;
     const mm = sizes[size].mm;
     const speciesLabel = lang === "fr" ? sp.frSing : sp.enSing;
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${code}</title>
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(code)}</title>
       <style>
         @page { size: ${mm + 20}mm ${mm + 30}mm; margin: 5mm; }
         body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 8mm; text-align: center; color: #0E2418; background: #FBF8F2; }
@@ -3252,10 +3255,10 @@ const QrPrintModal = ({ lang, animal, sp, onClose }) => {
         img { width: ${mm}mm; height: ${mm}mm; display: block; margin: 0 auto; }
         .code { font-family: ui-monospace, Menlo, monospace; font-size: ${Math.max(8, mm / 5)}pt; margin-top: 3mm; letter-spacing: 0.5px; }
       </style></head><body>
-      <div class="name">${(animal.name || code).replace(/[<>&]/g, "")}</div>
-      <div class="species">${speciesLabel}${animal.race ? " · " + animal.race : ""}</div>
-      <img src="${dataUrl}" alt="QR ${code}"/>
-      <div class="code">${code}</div>
+      <div class="name">${escapeHtml(animal.name || code)}</div>
+      <div class="species">${escapeHtml(speciesLabel)}${animal.race ? " · " + escapeHtml(animal.race) : ""}</div>
+      <img src="${dataUrl}" alt="QR ${escapeHtml(code)}"/>
+      <div class="code">${escapeHtml(code)}</div>
       <script>window.onload=()=>{setTimeout(()=>{window.print();},150);};</script>
       </body></html>`);
     w.document.close();

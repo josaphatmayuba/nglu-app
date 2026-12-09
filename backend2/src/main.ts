@@ -55,15 +55,24 @@ async function bootstrap() {
   // origines Capacitor (Android = https://localhost, iOS = capacitor://localhost)
   // pour que l'app native FarmOS puisse appeler l'API.
   const corsOrigins = String(env.corsOrigin).split(",").map((s) => s.trim()).filter(Boolean);
-  const NATIVE_ORIGINS = ["capacitor://localhost", "https://localhost", "http://localhost"];
-  // Chaque app Avelomi vit sur son propre sous-domaine (prod: <app>.avelomi.com,
-  // dev: dev.<app>.avelomi.com — farmos/compta/domus/batipro/rh). On autorise
-  // TOUT sous-domaine https de avelomi.com sans avoir à les lister un par un.
-  // Purement additif : ongdngolu.org & la liste corsOrigin existante inchangés.
+  // Origines locales (Capacitor/dev) : natives toujours (app mobile), localhost web seulement hors prod.
+  const isProdEnv = ["production", "prod"].includes(String(env.nodeEnv).toLowerCase());
+  const NATIVE_ORIGINS = ["capacitor://localhost", "https://localhost"];
+  const DEV_ONLY_ORIGINS = ["http://localhost"];
+  // Sous-domaines Avelomi servis (nginx.avelomi.conf) : liste explicite, pas de wildcard.
+  // prod: <app>.avelomi.com, dev: <app>.dev.avelomi.com (+ apex, www, dev).
+  const AVELOMI_APPS = [
+    "farmos", "compta", "comptabilite", "domus", "batipro", "rh", "hr",
+    "journal", "kodatill", "tickets", "chat", "migration", "allodocta",
+  ];
+  const AVELOMI_HOSTS = new Set<string>([
+    "avelomi.com", "www.avelomi.com", "dev.avelomi.com",
+    ...AVELOMI_APPS.flatMap((a) => [`${a}.avelomi.com`, `${a}.dev.avelomi.com`]),
+  ]);
   const isAvelomiOrigin = (origin: string): boolean => {
     try {
       const u = new URL(origin);
-      return u.protocol === "https:" && (u.hostname === "avelomi.com" || u.hostname.endsWith(".avelomi.com"));
+      return u.protocol === "https:" && AVELOMI_HOSTS.has(u.hostname);
     } catch {
       return false;
     }
@@ -73,6 +82,7 @@ async function bootstrap() {
       if (!origin) return cb(null, true);
       if (corsOrigins.includes(origin)) return cb(null, true);
       if (NATIVE_ORIGINS.includes(origin)) return cb(null, true);
+      if (!isProdEnv && DEV_ONLY_ORIGINS.includes(origin)) return cb(null, true);
       if (isAvelomiOrigin(origin)) return cb(null, true);
       cb(null, false);
     },
