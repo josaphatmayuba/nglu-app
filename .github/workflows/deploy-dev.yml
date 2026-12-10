@@ -491,7 +491,7 @@ jobs:
   # sequentielle pour la meme raison (ne pas surcharger CE serveur-la).
   avelomi-site-dev:
     needs: changes
-    if: always() && needs.changes.outputs.avelomi_site == 'true'
+    if: always() && vars.AVELOMI_DEV_ENABLED == 'true' && needs.changes.outputs.avelomi_site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -519,7 +519,7 @@ jobs:
 
   backend2-avelomi-dev:
     needs: [changes, avelomi-site-dev]
-    if: always() && needs.changes.outputs.backend2 == 'true'
+    if: always() && vars.AVELOMI_DEV_ENABLED == 'true' && needs.changes.outputs.backend2 == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -570,7 +570,7 @@ jobs:
 
   middleware-avelomi-dev:
     needs: [changes, backend2-avelomi-dev]
-    if: always() && needs.changes.outputs.middleware == 'true'
+    if: always() && vars.AVELOMI_DEV_ENABLED == 'true' && needs.changes.outputs.middleware == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -610,7 +610,7 @@ jobs:
   # Tolerant : stack Avelomi parfois arretee (bug #58).
   avelomi-apps-dev:
     needs: [changes, middleware-avelomi-dev]
-    if: always() && needs.changes.outputs.avelomi_any == 'true'
+    if: always() && vars.AVELOMI_DEV_ENABLED == 'true' && needs.changes.outputs.avelomi_any == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
