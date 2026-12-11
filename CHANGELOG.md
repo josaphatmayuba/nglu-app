@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **BâtiPro : option « Solde honoraires » dans le relevé du chantier (v3.298.27).** Case à cocher qui ajoute une colonne (et l'export CSV) : honoraires dus moins honoraires payés cumulés après chaque ligne, ordre chronologique, devise chantier. L'API du relevé renvoie `fees_due`. Absent du lien ingénieur.
 - **ci dev : pile dev retirée du serveur Avelomi (v3.298.26).** Le serveur Avelomi (442 Mo de RAM) faisait tourner la prod ET une pile dev complète : swap saturé, attente disque 99 %, API prod en panne. Les 4 jobs dev Avelomi ne tournent plus que si la variable de dépôt `AVELOMI_DEV_ENABLED` vaut `true`. La QA dev reste sur dev.ongdngolu.org.
 - **ci prod : déploiement débloqué (v3.298.25).** Le lot 3 rendait MINIO_ROOT_PASSWORD et OBJECT_STORAGE_SECRET_ACCESS_KEY obligatoires (`:?`) dans docker-compose.prod.yml ; les étapes Post-deploy lancent `docker compose ps` sans `--env-file .env.prod`, l interpolation échouait et tous les jobs prod tombaient. Retour à une valeur vide par défaut (aucun mot de passe en dur) et `--env-file .env.prod` ajouté aux 4 `ps`.
 - **sécurité : migration 0355 réparée (v3.298.24).** Les instructions n avaient pas de point-virgule : la réparation opérationnelle au boot les lisait comme une seule requête (ER_PARSE_ERROR), puis la marquait appliquée, donc organization_id manquait sur journal_* et chat_channels (500 sur Chat et Journal). Fichier corrigé, rejoué automatiquement au prochain boot.

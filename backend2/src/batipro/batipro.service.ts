@@ -6321,7 +6321,11 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
       docs: statementDocs,
     }, filter);
     const account = await this.projectAccountSummary(projectId, orgId, project.fundAccountId);
-    return { project_id: projectId, ...result, account };
+    // Honoraires dus (somme des blocs actifs, devise chantier) : sert au « solde honoraires » apres chaque ligne.
+    const budgetSummary: any = await this.projectBudgetSummary(projectId, orgId);
+    const feeList = ((budgetSummary?.fees ?? []) as any[]).filter((f) => f.mode && f.mode !== "none");
+    const feesDue = feeList.length ? feeList.reduce((t, f) => t + Number(f.due || 0), 0) : null;
+    return { project_id: projectId, ...result, account, fees_due: feesDue };
   }
 
   async createProjectFund(projectId: number, input: CreateBatiproFundDto, orgId: number, userId: number | undefined, scope: BatiproProjectScope) {
