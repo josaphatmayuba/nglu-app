@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **BâtiPro : règlement d une dépense annulable et date de paiement (v3.298.29).** `POST documents/:id/payment/cancel` accepte les dépenses : écriture contre-passée, la dépense redevient « recorded » (annulable ou réglable à nouveau). `POST documents/:id/payment` accepte `paid_at` pour les dépenses (jamais dans le futur).
 - **BâtiPro : solde honoraires du relevé corrigé (v3.298.28).** Le « payé » suit maintenant la même règle que l onglet honoraires (dépenses rattachées au prestataire, toutes catégories) et se calcule côté API sur le relevé complet : un filtre de date ou de catégorie ne change plus le solde d une ligne.
 - **BâtiPro : option « Solde honoraires » dans le relevé du chantier (v3.298.27).** Case à cocher qui ajoute une colonne (et l'export CSV) : honoraires dus moins honoraires payés cumulés après chaque ligne, ordre chronologique, devise chantier. L'API du relevé renvoie `fees_due`. Absent du lien ingénieur.
 - **ci dev : pile dev retirée du serveur Avelomi (v3.298.26).** Le serveur Avelomi (442 Mo de RAM) faisait tourner la prod ET une pile dev complète : swap saturé, attente disque 99 %, API prod en panne. Les 4 jobs dev Avelomi ne tournent plus que si la variable de dépôt `AVELOMI_DEV_ENABLED` vaut `true`. La QA dev reste sur dev.ongdngolu.org.
