@@ -924,7 +924,7 @@ export class BatiproController {
   @Permissions("update-batipro")
   @Post("documents/:id/payment")
   recordPayment(@Param("id", ParseIntPipe) id: number, @Body() body: RecordPaymentDto, @CurrentOrg() orgId: number, @CurrentUserId() userId: number) {
-    return this.batipro.recordPayment(id, body.amount, orgId, userId || undefined, body.fx_rate, body.source);
+    return this.batipro.recordPayment(id, body.amount, orgId, userId || undefined, body.fx_rate, body.source, body.paid_at);
   }
 
   @ApiOperation({ summary: "Annule le dernier reglement d'un BC / facture fournisseur et contre-passe l'ecriture (motif obligatoire)" })

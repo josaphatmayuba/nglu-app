@@ -4817,11 +4817,11 @@ export class BatiproService {
   // (deja fait une fois par postPurchaseToLedger sur le BC parent) — seul le
   // REGLEMENT (avance/paiement) passe par le ledger ici, exactement comme pour
   // un paiement direct sur BC.
-  async recordPayment(invoiceDocumentId: number, amount: number, orgId: number, userId?: number, fxRate?: number, source?: string) {
+  async recordPayment(invoiceDocumentId: number, amount: number, orgId: number, userId?: number, fxRate?: number, source?: string, paidAt?: string) {
     const invoice = await this.getDocument(invoiceDocumentId, orgId);
     // Depense directe : branche dediee, JAMAIS la branche "avance fournisseur".
     const isExpense = invoice.type === "expense";
-    if (isExpense) return this.recordExpensePayment(invoice, amount, orgId, userId, fxRate, source);
+    if (isExpense) return this.recordExpensePayment(invoice, amount, orgId, userId, fxRate, source, paidAt);
     const isPurchaseOrder = invoice.type === "purchase_order";
     const isSupplierInvoice = invoice.type === "invoice" && invoice.direction === "inbound";
     if (!isPurchaseOrder && !isSupplierInvoice && invoice.type !== "invoice") {
@@ -4996,12 +4996,12 @@ export class BatiproService {
 
   async cancelDocumentPayment(documentId: number, reason: string, orgId: number, userId: number | undefined, scope: BatiproProjectScope = "all") {
     const doc = await this.getDocument(documentId, orgId);
-    this.assertNotExpense(doc, "annuler le reglement de");
     await this.assertProjectInScope(doc.projectId, orgId, scope);
     const isPurchaseOrder = doc.type === "purchase_order";
     const isSupplierInvoice = doc.type === "invoice" && doc.direction === "inbound";
-    if (!isPurchaseOrder && !isSupplierInvoice) {
-      throw new BadRequestException("Seul un bon de commande ou une facture fournisseur permet d'annuler un reglement.");
+    const isExpense = doc.type === "expense";
+    if (!isPurchaseOrder && !isSupplierInvoice && !isExpense) {
+      throw new BadRequestException("Seuls un bon de commande, une facture fournisseur ou une depense permettent d'annuler un reglement.");
     }
     const why = (reason ?? "").trim();
     if (why.length < 3) throw new BadRequestException("Motif d'annulation du reglement obligatoire (3 caracteres minimum).");
@@ -5009,7 +5009,7 @@ export class BatiproService {
     if (oldPaidC <= 0) throw new BadRequestException("Aucun reglement a annuler : ce document n'est pas paye.");
 
     const entryId = doc.paymentLedgerEntryId != null ? Number(doc.paymentLedgerEntryId) : null;
-    const label = doc.number ?? `${isPurchaseOrder ? "BC" : "FAC"}-${documentId}`;
+    const label = doc.number ?? `${isPurchaseOrder ? "BC" : isExpense ? "DEP" : "FAC"}-${documentId}`;
     let amountC: number;
     let rate: bigint | null = null;
     let entry: Awaited<ReturnType<BatiproService["loadPaymentEntry"]>> | null = null;
@@ -5045,7 +5045,8 @@ export class BatiproService {
       if (rate == null) throw new ConflictException("Taux du dernier reglement introuvable : annulation impossible.");
       newPaidPccC = Math.max(0, oldPaidPccC - convertToProjectCents(amountC, rate));
     }
-    const nextStatus = doc.status === "paid" && !isPurchaseOrder ? "issued" : doc.status;
+    // Une depense redevient "recorded" : elle peut alors etre annulee ou reglee a nouveau.
+    const nextStatus = isExpense ? "recorded" : doc.status === "paid" && !isPurchaseOrder ? "issued" : doc.status;
 
     // Reserve (compare-and-set) AVANT contre-passation : un 2e appel concurrent
     // ne retrouve plus ni le paye ni l ecriture et echoue en 409.
@@ -5129,8 +5130,14 @@ export class BatiproService {
     userId?: number,
     fxRate?: number,
     source?: string,
+    paidAt?: string,
   ) {
     const id = Number(doc.id);
+    // Date reelle du reglement (absente = aujourd'hui) ; jamais dans le futur (marge +2 h : RDC).
+    const paidDay = paidAt ? paidAt.slice(0, 10) : undefined;
+    if (paidDay && paidDay > new Date(Date.now() + 2 * 3600 * 1000).toISOString().slice(0, 10)) {
+      throw new BadRequestException("La date du reglement ne peut pas etre dans le futur.");
+    }
     if (typeof amount !== "number" || !Number.isFinite(amount) || !(amount > 0)) {
       throw new BadRequestException("Le montant du paiement doit etre strictement positif.");
     }
@@ -5209,6 +5216,7 @@ export class BatiproService {
           sourceModule: "batipro",
           relatedId: String(id),
           idempotencyKey: `batipro:expense_payment:${id}:${newPaidC}`,
+          ...(paidDay ? { date: paidDay } : {}),
           currencyId: doc.currencyId ?? undefined,
           ...(paymentRate != null ? { exchangeRate: fxRateToNumber(paymentRate) } : {}),
           amountsByRole: { payable: fromCents(amountC), cash: fromCents(amountC) },

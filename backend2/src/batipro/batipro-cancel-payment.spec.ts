@@ -61,10 +61,11 @@ describe("BatiPro annulation du reglement d'un document", () => {
     expect(await validate(plainToInstance(CancelDocumentPaymentDto, { reason: "Doublon" }))).toHaveLength(0);
   });
 
-  it("depense refusee (son propre flux)", async () => {
+  it("depense : reglement contre-passe, la depense redevient recorded", async () => {
     const { svc, ledger } = setup({ type: "expense", direction: "outbound" });
-    await expect(svc.cancelDocumentPayment(6, "Doublon", ORG, 9, "all")).rejects.toBeInstanceOf(BadRequestException);
-    expect(ledger.reverse).not.toHaveBeenCalled();
+    const res = await svc.cancelDocumentPayment(6, "Montant errone", ORG, 9, "all");
+    expect(res).toMatchObject({ status: "recorded", paid_amount: 0 });
+    expect(ledger.reverse).toHaveBeenCalled();
   });
 
   it("document non paye refuse", async () => {

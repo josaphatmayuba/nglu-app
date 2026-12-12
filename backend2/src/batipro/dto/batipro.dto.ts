@@ -318,6 +318,8 @@ export class CreateBatiproSituationDocumentDto {
 // Enregistrement d'un reglement (partiel/total) sur une facture (Phase 4).
 export class RecordPaymentDto {
   @IsNumber() @Min(0) amount!: number;
+  // Date reelle du reglement (depenses chantier) ; absente = aujourd hui.
+  @IsOptional() @IsDateString() paid_at?: string;
   // Obligatoire (verifie cote service) si la devise du document differe de celle du chantier.
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 6 }) @IsPositive() @Max(999999999999) fx_rate?: number;
   // Compte source du paiement : project_fund | treasury:cash|bank|mobile_money | treasury:<id>. Absent = comportement historique.
