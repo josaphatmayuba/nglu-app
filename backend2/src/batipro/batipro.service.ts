@@ -6247,6 +6247,7 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
         status: batiproDocuments.status, currencyId: batiproDocuments.currencyId, paidAmount: batiproDocuments.paidAmount,
         fxRate: batiproDocuments.fxRate, paidAmountProjectCcy: batiproDocuments.paidAmountProjectCcy,
         issueDate: batiproDocuments.issueDate, updatedAt: batiproDocuments.updatedAt, paymentEntryId: batiproDocuments.paymentLedgerEntryId,
+        subcontractorId: batiproDocuments.subcontractorId,
       })
       .from(batiproDocuments)
       .where(and(
@@ -6295,7 +6296,14 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
     const linesByDoc = new Map<number, typeof lines>();
     for (const l of lines) linesByDoc.set(l.documentId, [...(linesByDoc.get(l.documentId) ?? []), l]);
 
+    // Honoraires dus (somme des blocs actifs, devise chantier) : sert au « solde honoraires » apres chaque ligne.
+    const budgetSummary: any = await this.projectBudgetSummary(projectId, orgId);
+    const feeList = ((budgetSummary?.fees ?? []) as any[]).filter((f) => f.mode && f.mode !== "none");
+    const feesDue = feeList.length ? feeList.reduce((t, f) => t + Number(f.due || 0), 0) : null;
+    const feeSubCurrency = new Map(feeList.map((f) => [Number(f.subcontractor_id), f.currency_id ?? project.currencyId ?? null] as const));
     const statementDocs: StatementDoc[] = paidDocs.map((d) => ({
+      feePayment: !(d.type === "invoice") && d.subcontractorId != null && feeSubCurrency.has(Number(d.subcontractorId))
+        && feeSubCurrency.get(Number(d.subcontractorId)) === (d.currencyId ?? project.currencyId ?? null),
       id: d.id,
       kind: d.type === "invoice" && d.direction === "outbound" ? "client_invoice" : "expense_doc",
       number: d.number,
@@ -6319,9 +6327,10 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
         cancelledAt: day(f.cancelledAt) || null, contributorName: f.contributorName, reference: f.reference,
       })),
       docs: statementDocs,
+      feesDue,
     }, filter);
     const account = await this.projectAccountSummary(projectId, orgId, project.fundAccountId);
-    return { project_id: projectId, ...result, account };
+    return { project_id: projectId, ...result, account, fees_due: feesDue };
   }
 
   async createProjectFund(projectId: number, input: CreateBatiproFundDto, orgId: number, userId: number | undefined, scope: BatiproProjectScope) {

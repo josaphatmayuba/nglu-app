@@ -52,14 +52,15 @@ function csvCell(v) {
   const s = String(v ?? "");
   return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-function exportCsv(data, hideBalance, filename) {
+function exportCsv(data, hideBalance, filename, feeCol = false) {
   const sep = ";"; // Excel FR/CA
   const num = (v) => (v == null || v === "" ? "" : Number(v).toFixed(2).replace(".", ","));
-  const head = ["Date", "Libellé", "Catégorie", ...(hideBalance ? [] : ["Entrée"]), "Sortie", "Devise", ...(hideBalance ? [] : ["Solde"]), "Statut"];
+  const head = ["Date", "Libellé", "Catégorie", ...(hideBalance ? [] : ["Entrée"]), "Sortie", "Devise", ...(hideBalance ? [] : ["Solde"]), ...(feeCol ? ["Solde honoraires"] : []), "Statut"];
   const rows = (data.lines || []).map((l) => [
     l.date ? String(l.date).slice(0, 10) : "", l.label, catLabel(l),
     ...(hideBalance ? [] : [l.entry ? num(l.entry) : ""]), l.exit ? num(l.exit) : "", l.currency_code || data.currency_code || "",
     ...(hideBalance ? [] : [l.balance == null ? "" : num(l.balance)]),
+    ...(feeCol ? [l.fee_balance == null ? "" : num(l.fee_balance)] : []),
     STATUS_BADGE[l.status]?.label || "",
   ]);
   const csv = [head, ...rows].map((r) => r.map(csvCell).join(sep)).join("\r\n");
@@ -85,6 +86,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
   const [q, setQ] = React.useState("");
   const [limit, setLimit] = React.useState(PAGE);
   const [printAll, setPrintAll] = React.useState(false);
+  const [showFeeBal, setShowFeeBal] = React.useState(false);
   React.useEffect(() => { setLimit(PAGE); }, [sort, q, from, to, category]);
   React.useEffect(() => {
     const done = () => setPrintAll(false);
@@ -121,10 +123,12 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
     }[sort];
     return [...filtered].sort(cmp).map((x) => x.l);
   }, [chrono, sort, q, hideBalance]);
+  // Solde honoraires : calcule par l'API (fee_balance) sur le releve complet.
+  const feeCol = showFeeBal && !hideBalance && data?.fees_due != null;
   const shown = printAll ? lines : lines.slice(0, limit);
   const doPrint = () => { flushSync(() => setPrintAll(true)); window.print(); };
   // hideBalance (lien ingenieur) : sorties seulement, ni entrees ni soldes ni categories de fonds.
-  const cols = hideBalance ? 4 : 6;
+  const cols = hideBalance ? 4 : feeCol ? 7 : 6;
   const cats = hideBalance ? CATEGORIES.filter((c) => !["funding", "funding_cancel", "client_invoice"].includes(c.id)) : CATEGORIES;
 
   return (
@@ -153,8 +157,14 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
         <label className="field stmt-search" htmlFor="stmt-search"><span>Rechercher</span>
           <input id="stmt-search" className="stmt-ctl" type="search" placeholder="Libellé ou catégorie" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
+        {!hideBalance && data?.fees_due != null && (
+          <label className="field stmt-check" style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}>
+            <input id="stmt-feebal" type="checkbox" checked={showFeeBal} onChange={(e) => setShowFeeBal(e.target.checked)} style={{ width: 18, height: 18 }} />
+            <span>Solde honoraires</span>
+          </label>
+        )}
         <div className="stmt-actions">
-          <button type="button" id="stmt-export" className="btn btn-ghost stmt-btn" disabled={!data || !lines.length} onClick={() => exportCsv({ ...data, lines }, hideBalance, `releve-chantier-${projectId || "public"}.csv`)}>Exporter CSV</button>
+          <button type="button" id="stmt-export" className="btn btn-ghost stmt-btn" disabled={!data || !lines.length} onClick={() => exportCsv({ ...data, lines }, hideBalance, `releve-chantier-${projectId || "public"}.csv`, feeCol)}>Exporter CSV</button>
           <button type="button" id="stmt-print" className="btn btn-ghost stmt-btn" disabled={!data} onClick={doPrint}>Imprimer / PDF</button>
         </div>
       </div>
@@ -202,7 +212,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
       )}
       <div className="card table-card">
         <table className="bp card-table" aria-busy={loading}>
-          <thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th>{!hideBalance && <th>Entrée</th>}<th>Sortie</th>{!hideBalance && <th>Solde</th>}</tr></thead>
+          <thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th>{!hideBalance && <th>Entrée</th>}<th>Sortie</th>{!hideBalance && <th>Solde</th>}{feeCol && <th>Solde honoraires</th>}</tr></thead>
           <tbody>
             {loading ? <tr><td colSpan={cols} className="muted" role="status" aria-live="polite">Chargement du relevé…</td></tr> :
               !lines.length ? <tr><td colSpan={cols} className="muted">{error ? "Relevé indisponible." : chrono.length ? "Aucune ligne ne correspond." : "Aucun mouvement sur cette période."}</td></tr> :
@@ -220,6 +230,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
                     {!hideBalance && <td data-label="Entrée" style={{ textAlign: "right" }}>{l.entry ? amt(l.entry, lc) : "—"}</td>}
                     <td data-label="Sortie" style={{ textAlign: "right" }}>{l.exit ? amt(l.exit, lc) : "—"}</td>
                     {!hideBalance && <td data-label="Solde" style={{ textAlign: "right", fontWeight: 500 }}>{l.balance == null ? "—" : amt(l.balance, cur)}</td>}
+                    {feeCol && <td data-label="Solde honoraires" style={{ textAlign: "right" }}>{l.fee_balance == null ? "—" : amt(l.fee_balance, cur)}</td>}
                   </tr>
                 );
               })}
