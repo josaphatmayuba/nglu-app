@@ -18,6 +18,7 @@ export type StatementFund = {
 };
 
 export type StatementDoc = {
+  feePayment?: boolean;
   id: number;
   kind: "expense_doc" | "client_invoice";
   number?: string | null;
@@ -50,6 +51,8 @@ export type StatementLine = {
   status: StatementStatus;
   counted: boolean; // entre dans le solde
   balance: number | null; // solde courant apres la ligne (null si hors solde)
+  fee_payment?: boolean; // paiement a un prestataire a honoraires
+  fee_balance?: number | null; // honoraires dus - payes cumules apres la ligne
 };
 
 export type StatementInput = {
@@ -57,6 +60,7 @@ export type StatementInput = {
   currencyCodeById: Map<number, string | null>;
   funds: StatementFund[];
   docs: StatementDoc[];
+  feesDue?: number | null;
 };
 
 // showCancelled : les apports annules (et leur annulation) sont masques par defaut ; true = les afficher.
@@ -154,6 +158,7 @@ export function buildStatement(input: StatementInput, filter: StatementFilter = 
       push({
         date: d.paidDate, label, category: d.nature, category_label: SPEND_NATURE_LABELS[d.nature],
         entry: 0, exit: fromCents(p.c), entryC: 0, exitC: p.c, countedEntryC: 0, countedExitC: counted ? (foreign ? countedC : p.c) : 0,
+        ...(d.feePayment ? { fee_payment: true } : {}),
         currency_id: eff, currency_code: code(eff), converted_amount: converted, status: p.st, counted,
       });
     }
@@ -163,11 +168,16 @@ export function buildStatement(input: StatementInput, filter: StatementFilter = 
   raws.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.seq - b.seq));
 
   let running = 0;
+  let feesPaidC = 0;
   const all: StatementLine[] = raws.map((r) => {
     let balance: number | null = null;
     if (r.counted) { running += r.countedEntryC - r.countedExitC; balance = fromCents(running); }
     const { entryC, exitC, countedEntryC, countedExitC, seq: _s, ...line } = r;
-    return { ...line, balance };
+    // Meme definition du « paye » que les honoraires (dues au prestataire, quelle que soit la categorie),
+    // cumulee sur le releve COMPLET : les filtres ne changent pas le solde d'une ligne.
+    if (input.feesDue == null) return { ...line, balance };
+    if (r.fee_payment) feesPaidC += exitC;
+    return { ...line, balance, fee_balance: fromCents(toCents(input.feesDue) - feesPaidC) };
   });
   const totalC = running;
 

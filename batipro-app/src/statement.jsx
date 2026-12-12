@@ -52,7 +52,7 @@ function csvCell(v) {
   const s = String(v ?? "");
   return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-function exportCsv(data, hideBalance, filename, feeCol = false, feeBal = new Map()) {
+function exportCsv(data, hideBalance, filename, feeCol = false) {
   const sep = ";"; // Excel FR/CA
   const num = (v) => (v == null || v === "" ? "" : Number(v).toFixed(2).replace(".", ","));
   const head = ["Date", "Libellé", "Catégorie", ...(hideBalance ? [] : ["Entrée"]), "Sortie", "Devise", ...(hideBalance ? [] : ["Solde"]), ...(feeCol ? ["Solde honoraires"] : []), "Statut"];
@@ -60,7 +60,7 @@ function exportCsv(data, hideBalance, filename, feeCol = false, feeBal = new Map
     l.date ? String(l.date).slice(0, 10) : "", l.label, catLabel(l),
     ...(hideBalance ? [] : [l.entry ? num(l.entry) : ""]), l.exit ? num(l.exit) : "", l.currency_code || data.currency_code || "",
     ...(hideBalance ? [] : [l.balance == null ? "" : num(l.balance)]),
-    ...(feeCol ? [feeBal.has(l) ? num(feeBal.get(l)) : ""] : []),
+    ...(feeCol ? [l.fee_balance == null ? "" : num(l.fee_balance)] : []),
     STATUS_BADGE[l.status]?.label || "",
   ]);
   const csv = [head, ...rows].map((r) => r.map(csvCell).join(sep)).join("\r\n");
@@ -123,21 +123,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
     }[sort];
     return [...filtered].sort(cmp).map((x) => x.l);
   }, [chrono, sort, q, hideBalance]);
-  // Solde honoraires = honoraires dus - honoraires payes cumules (ordre chronologique, devise chantier) ; calcule sur le releve complet.
-  const feeBal = React.useMemo(() => {
-    const m = new Map();
-    if (data?.fees_due == null) return m;
-    let paidC = 0;
-    for (const l of chrono) {
-      if (l.category === "fees" && l.counted) {
-        const same = !l.currency_code || l.currency_code === data.currency_code;
-        const v = same ? l.exit : l.converted_amount;
-        paidC += Math.round(Number(v || 0) * 100);
-      }
-      m.set(l, Math.round(Number(data.fees_due) * 100 - paidC) / 100);
-    }
-    return m;
-  }, [chrono, data]);
+  // Solde honoraires : calcule par l'API (fee_balance) sur le releve complet.
   const feeCol = showFeeBal && !hideBalance && data?.fees_due != null;
   const shown = printAll ? lines : lines.slice(0, limit);
   const doPrint = () => { flushSync(() => setPrintAll(true)); window.print(); };
@@ -178,7 +164,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
           </label>
         )}
         <div className="stmt-actions">
-          <button type="button" id="stmt-export" className="btn btn-ghost stmt-btn" disabled={!data || !lines.length} onClick={() => exportCsv({ ...data, lines }, hideBalance, `releve-chantier-${projectId || "public"}.csv`, feeCol, feeBal)}>Exporter CSV</button>
+          <button type="button" id="stmt-export" className="btn btn-ghost stmt-btn" disabled={!data || !lines.length} onClick={() => exportCsv({ ...data, lines }, hideBalance, `releve-chantier-${projectId || "public"}.csv`, feeCol)}>Exporter CSV</button>
           <button type="button" id="stmt-print" className="btn btn-ghost stmt-btn" disabled={!data} onClick={doPrint}>Imprimer / PDF</button>
         </div>
       </div>
@@ -244,7 +230,7 @@ export function ProjectStatement({ projectId, data: dataProp, fetcher, hideBalan
                     {!hideBalance && <td data-label="Entrée" style={{ textAlign: "right" }}>{l.entry ? amt(l.entry, lc) : "—"}</td>}
                     <td data-label="Sortie" style={{ textAlign: "right" }}>{l.exit ? amt(l.exit, lc) : "—"}</td>
                     {!hideBalance && <td data-label="Solde" style={{ textAlign: "right", fontWeight: 500 }}>{l.balance == null ? "—" : amt(l.balance, cur)}</td>}
-                    {feeCol && <td data-label="Solde honoraires" style={{ textAlign: "right" }}>{amt(feeBal.get(l) ?? 0, cur)}</td>}
+                    {feeCol && <td data-label="Solde honoraires" style={{ textAlign: "right" }}>{l.fee_balance == null ? "—" : amt(l.fee_balance, cur)}</td>}
                   </tr>
                 );
               })}
