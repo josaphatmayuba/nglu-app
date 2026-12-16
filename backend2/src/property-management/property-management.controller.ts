@@ -2216,6 +2216,18 @@ export class PropertyManagementController {
     return this.contractsService.listContracts(orgId);
   }
 
+  // Déclarée AVANT contracts/:id (sinon "template-preview" serait pris pour un id).
+  @ApiOperation({ summary: "Render a template with a real lease (read-only, nothing saved)" })
+  @Permissions("readAll-propertyManagement")
+  @Get("contracts/template-preview")
+  previewTemplateWithLease(
+    @Query("templateId", ParseIntPipe) templateId: number,
+    @Query("leaseId", ParseIntPipe) leaseId: number,
+    @CurrentOrg() orgId: number,
+  ) {
+    return this.contractsService.previewTemplateWithLease(templateId, leaseId, orgId);
+  }
+
   @ApiOperation({ summary: "Get single contract with audit log" })
   @ApiParam({ name: "id", type: Number })
   @Permissions("readSingle-propertyManagement", "readAll-propertyManagement")

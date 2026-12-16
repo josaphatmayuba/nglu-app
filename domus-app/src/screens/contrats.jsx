@@ -23,6 +23,7 @@ import { ApiError, Loading } from "./dashboard.jsx";
 import { ImmoToolbar, Metric, MetricsGrid } from "./ui.jsx";
 import { ContractSigners } from "../components/ContractSigners.jsx";
 import { Autocomplete } from "../components/Autocomplete.jsx";
+import { defaultTemplateFor, isReservedTemplate, templatesForProperty } from "../contractTemplates.js";
 import { useConfirm, usePrompt, useSmsSend, useToast } from "../components/Dialog.jsx";
 
 async function loadContractsModule() {
@@ -86,6 +87,10 @@ export function Contrats() {
   const [createLeaseId, setCreateLeaseId] = useState("");
   const [createTemplateId, setCreateTemplateId] = useState("");
   const [changeTemplateId, setChangeTemplateId] = useState("");
+  const createLease = createLeaseId ? leases.find((l) => String(l.id) === String(createLeaseId)) : null;
+  const createTemplates = useMemo(() => templatesForProperty(templates, createLease?.propertyId), [templates, createLease]);
+  // Le modèle choisi n'est valable que s'il est encore proposé pour le bail choisi.
+  const createTemplateValue = createTemplates.some((tpl) => String(tpl.id) === String(createTemplateId)) ? createTemplateId : "";
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
   const [signingLinks, setSigningLinks] = useState({});
@@ -185,6 +190,8 @@ export function Contrats() {
   const selectedSummary = filtered.find((c) => String(c.id) === String(selectedId)) || null;
   const selectedLease = selectedSummary?.leaseId ? leasesById.get(String(selectedSummary.leaseId)) : null;
   const statusMeta = contractStatusMeta(detail || selectedSummary);
+  const changeTemplates = useMemo(() => templatesForProperty(templates, selectedLease?.propertyId), [templates, selectedLease]);
+  const changeTemplateValue = changeTemplates.some((tpl) => String(tpl.id) === String(changeTemplateId)) ? changeTemplateId : "";
 
   const createLeaseOptions = useMemo(
     () => leases
@@ -199,7 +206,7 @@ export function Contrats() {
     setActionError("");
     try {
       const body = { leaseId: Number(createLeaseId) };
-      if (createTemplateId) body.templateId = Number(createTemplateId);
+      if (createTemplateValue) body.templateId = Number(createTemplateValue);
       const created = await api.createContract(body);
       setCreateOpen(false);
       setCreateLeaseId("");
@@ -262,7 +269,7 @@ export function Contrats() {
   };
 
   const handleChangeTemplate = async () => {
-    if (!selectedId || !changeTemplateId) return;
+    if (!selectedId || !changeTemplateValue) return;
     const ok = await confirm({
       title: t("Changer le modèle"),
       message: t("Le texte du contrat sera régénéré avec ce modèle. Les modifications faites au texte actuel seront remplacées."),
@@ -272,7 +279,7 @@ export function Contrats() {
     setBusy("template");
     setActionError("");
     try {
-      await api.changeContractTemplate(selectedId, Number(changeTemplateId));
+      await api.changeContractTemplate(selectedId, Number(changeTemplateValue));
       setChangeTemplateId("");
       toast.success(t("Modèle appliqué."));
       await reload();
@@ -446,7 +453,7 @@ export function Contrats() {
                       <td className="muted">{c.tenantName || "—"}</td>
                       <td className="muted">
                         {TEMPLATE_TYPE_LABEL[leasesById.get(String(c.leaseId))?.unitType]
-                          || templateLabel(templates.find((t) => t.isActive))
+                          || templateLabel(defaultTemplateFor(templates, leasesById.get(String(c.leaseId))?.propertyId, leasesById.get(String(c.leaseId))?.unitType))
                           || "—"}
                       </td>
                       <td><span className={`chip ${meta.chip}`}>{meta.label}</span></td>
@@ -520,14 +527,14 @@ export function Contrats() {
                 </div>
               </div>
 
-              {detail?.status === "draft" && templates.length > 0 && (
+              {detail?.status === "draft" && changeTemplates.length > 0 && (
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "0 0 12px" }}>
                   <span className="muted" style={{ fontSize: 12 }}>{t("Modèle de bail")}</span>
                   <div style={{ minWidth: 220, flex: "1 1 220px", maxWidth: 360 }}>
-                    <Autocomplete value={changeTemplateId} onChange={setChangeTemplateId} placeholder={t("Choisir un modèle…")}
-                      options={templates.map((tpl) => ({ value: tpl.id, label: `${templateLabel(tpl)}${tpl.isActive ? " · actif" : ""}` }))} />
+                    <Autocomplete value={changeTemplateValue} onChange={setChangeTemplateId} placeholder={t("Choisir un modèle…")}
+                      options={changeTemplates.map((tpl) => ({ value: tpl.id, label: `${templateLabel(tpl)}${isReservedTemplate(tpl) ? ` · ${t("réservé à ce bien")}` : ""}${tpl.isActive ? " · actif" : ""}` }))} />
                   </div>
-                  <button type="button" className="btn" disabled={Boolean(busy) || !changeTemplateId} onClick={handleChangeTemplate}>
+                  <button type="button" className="btn" disabled={Boolean(busy) || !changeTemplateValue} onClick={handleChangeTemplate}>
                     {t("Appliquer ce modèle")}
                   </button>
                 </div>
@@ -639,8 +646,8 @@ export function Contrats() {
               </label>
               <label className="domus-property-field" style={{ marginTop: 14 }}>
                 <span>Modèle (optionnel)</span>
-                <Autocomplete value={createTemplateId} onChange={setCreateTemplateId} placeholder="Modèle actif par défaut"
-                  options={templates.map((t) => ({ value: t.id, label: `${t.name}${t.isActive ? " · actif" : ""}` }))} />
+                <Autocomplete value={createTemplateValue} onChange={setCreateTemplateId} placeholder={t("Modèle par défaut du bien")}
+                  options={createTemplates.map((tpl) => ({ value: tpl.id, label: `${tpl.name}${isReservedTemplate(tpl) ? ` · ${t("réservé à ce bien")}` : ""}${tpl.isActive ? " · actif" : ""}` }))} />
               </label>
               <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
                 Le contenu est généré automatiquement à partir du bail et du modèle.

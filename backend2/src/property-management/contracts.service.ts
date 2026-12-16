@@ -158,6 +158,7 @@ export class ContractsService {
   async createContract(dto: CreateContractDto, orgId: number, createdBy?: number) {
     const lease = await this.getLeaseDetails(dto.leaseId, orgId);
     const company = await this.getCompanyInfo(orgId);
+    if (dto.templateId) await this.templates.assertTemplateAllowedForProperty(dto.templateId, lease.propertyId, orgId);
     const content = dto.contractContent ?? (await this.renderContent(lease, company, orgId, dto.templateId));
 
     const [result] = await this.db.insert(realEstateContracts).values({
@@ -178,6 +179,14 @@ export class ContractsService {
     return this.getContract(id, orgId);
   }
 
+  /** Aperçu lecture seule : rend un modèle avec les données d'un vrai bail, sans rien enregistrer. */
+  async previewTemplateWithLease(templateId: number, leaseId: number, orgId: number) {
+    const lease = await this.getLeaseDetails(leaseId, orgId);
+    const company = await this.getCompanyInfo(orgId);
+    const content = await this.renderContent(lease, company, orgId, templateId);
+    return { content, tenantName: lease.tenantName };
+  }
+
   /**
    * Pick the active template (or one explicitly chosen) and render it.
    * If no template is found, fall back to the legacy hardcoded HTML so existing flows keep working.
@@ -187,7 +196,7 @@ export class ContractsService {
 
     if (!template) {
       const type = this.resolveTemplateType(lease.unitType, lease.propertyType);
-      template = await this.templates.getActiveByType(type, orgId);
+      template = await this.templates.getActiveByType(type, orgId, lease.propertyId);
     }
 
     if (!template) {
@@ -1394,6 +1403,11 @@ export class ContractsService {
     if (!rows.length) throw new NotFoundException("Bail introuvable.");
     const current = rows[0];
 
+    // Modele reserve a un autre bien : refus AVANT toute ecriture (sinon bail sans contrat).
+    if (dto.templateId) {
+      await this.templates.assertTemplateAllowedForProperty(dto.templateId, current.propertyId, orgId);
+    }
+
     // Pas de renouvellement tant que le locataire doit encore des loyers sur ce bail.
     const [cur] = current.currencyId
       ? await this.db
@@ -1595,6 +1609,7 @@ export class ContractsService {
     if (!template) throw new NotFoundException("Template not found.");
 
     const lease = await this.getLeaseDetails(rows[0].leaseId, orgId);
+    await this.templates.assertTemplateAllowedForProperty(templateId, lease.propertyId, orgId);
     const company = await this.getCompanyInfo(orgId);
     const content = await this.renderContent(lease, company, orgId, templateId);
 

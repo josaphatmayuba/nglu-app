@@ -2311,6 +2311,13 @@
       "when": 1784966400000,
       "tag": "0355_security_lot2_hr_perms_org_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 330,
+      "version": "5",
+      "when": 1785052800000,
+      "tag": "0356_contract_template_property",
+      "breakpoints": true
     }
   ]
 }

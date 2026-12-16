@@ -45,6 +45,17 @@ export class CreateContractTemplateDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    example: 12,
+    nullable: true,
+    description: "Bien auquel le modele est reserve. null = modele general (tous les biens).",
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  propertyId?: number | null;
 }
 
 export class UpdateContractTemplateDto extends PartialType(CreateContractTemplateDto) {}
