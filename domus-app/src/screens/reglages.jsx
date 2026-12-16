@@ -15,6 +15,7 @@ import { DomusPhoneField } from "../components/PhoneField.jsx";
 import { useConfirm } from "../components/Dialog.jsx";
 import { TEMPLATE_TYPE_LABEL, hasHtmlMarkup, escapeHtml } from "../contractUtils.js";
 import { sanitizeHtml } from "../sanitizeHtml.js";
+import { isReservedTemplate } from "../contractTemplates.js";
 
 async function loadConfig() {
   // status=all → toutes les devises (actives + inactives) pour la liste « Devises supportees ».
@@ -967,8 +968,21 @@ function TemplatesCard({ initial, onChanged }) {
   const [msg, setMsg] = useState(null);
   const [editing, setEditing] = useState(null);
   const [previewing, setPreviewing] = useState(null);
+  const [properties, setProperties] = useState([]);
+  const [propertiesLoaded, setPropertiesLoaded] = useState(false);
 
   useEffect(() => { setTemplates(Array.isArray(initial) ? initial : []); }, [initial]);
+  useEffect(() => {
+    let alive = true;
+    api.properties()
+      .then((list) => { if (alive) { setProperties(Array.isArray(list) ? list : []); setPropertiesLoaded(true); } })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const propertyName = (id) => {
+    const p = properties.find((x) => String(x.id) === String(id));
+    return p?.name || `${t("Bien")} #${id}`;
+  };
 
   const reloadTemplates = async () => {
     try {
@@ -984,9 +998,9 @@ function TemplatesCard({ initial, onChanged }) {
     setMsg(null);
     try {
       const full = await api.contractTemplate(tpl.id);
-      setEditing({ id: full.id, name: full.name || "", type: full.type || "residential", description: full.description || "", body: full.body || "", isActive: Boolean(full.isActive) });
+      setEditing({ id: full.id, name: full.name || "", type: full.type || "residential", description: full.description || "", body: full.body || "", isActive: Boolean(full.isActive), propertyId: full.propertyId != null ? String(full.propertyId) : "" });
     } catch {
-      setEditing({ id: tpl.id, name: tpl.name || "", type: tpl.type || "residential", description: tpl.description || "", body: tpl.body || "", isActive: Boolean(tpl.isActive) });
+      setEditing({ id: tpl.id, name: tpl.name || "", type: tpl.type || "residential", description: tpl.description || "", body: tpl.body || "", isActive: Boolean(tpl.isActive), propertyId: tpl.propertyId != null ? String(tpl.propertyId) : "" });
     }
   };
 
@@ -1032,6 +1046,7 @@ function TemplatesCard({ initial, onChanged }) {
         body: form.body,
         description: form.description?.trim() || undefined,
         isActive: Boolean(form.isActive),
+        propertyId: form.propertyId ? Number(form.propertyId) : null,
       };
       if (form.id) await api.updateContractTemplate(form.id, payload);
       else await api.createContractTemplate(payload);
@@ -1048,9 +1063,9 @@ function TemplatesCard({ initial, onChanged }) {
     setMsg(null);
     try {
       const full = await api.contractTemplate(tpl.id);
-      setPreviewing({ name: full.name || tpl.name, body: full.body || "" });
+      setPreviewing({ id: tpl.id, name: full.name || tpl.name, body: full.body || "" });
     } catch {
-      setPreviewing({ name: tpl.name, body: tpl.body || "" });
+      setPreviewing({ id: tpl.id, name: tpl.name, body: tpl.body || "" });
     }
   };
 
@@ -1058,7 +1073,7 @@ function TemplatesCard({ initial, onChanged }) {
     <section className="card settings-card">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <h3 style={{ margin: 0 }}><Files size={17} /> Modèles de contrat</h3>
-        <button className="btn btn-sm" onClick={() => setEditing({ name: "", type: "residential", description: "", body: "", isActive: false })}>
+        <button className="btn btn-sm" onClick={() => setEditing({ name: "", type: "residential", description: "", body: "", isActive: false, propertyId: "" })}>
           <FilePlus size={14} /> Nouveau
         </button>
       </div>
@@ -1076,26 +1091,27 @@ function TemplatesCard({ initial, onChanged }) {
           <div key={tpl.id} className={`contrats-template-card ${tpl.isActive ? "" : "inactive"}`}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ fontWeight: 600, fontSize: 13 }}>{tpl.name}</span>
+              {isReservedTemplate(tpl) && <span className="chip chip-ink">{propertyName(tpl.propertyId)}</span>}
               <span className={`chip ${tpl.isActive ? "chip-emerald" : "chip-ink"}`} style={{ marginLeft: "auto" }}>
                 {tpl.isActive ? "Actif" : "Inactif"}
               </span>
             </div>
             <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-              {TEMPLATE_TYPE_LABEL[tpl.type] || tpl.type} · v{tpl.version || 1}
+              {TEMPLATE_TYPE_LABEL[tpl.type] || tpl.type} · {isReservedTemplate(tpl) ? `${t("Réservé au bien")} : ${propertyName(tpl.propertyId)}` : t("Tous les biens")} · v{tpl.version || 1}
               {tpl.updatedAt ? ` · MAJ ${new Date(tpl.updatedAt).toLocaleDateString("fr-FR")}` : ""}
             </div>
             <div className="contrats-template-actions">
               <button type="button" disabled={Boolean(busy)} onClick={() => openPreview(tpl)}><Eye size={12} /> Aperçu</button>
               <button type="button" disabled={Boolean(busy)} onClick={() => openEditor(tpl)}><FilePen size={12} /> Modifier</button>
               {!tpl.isActive && <button type="button" disabled={Boolean(busy)} onClick={() => activate(tpl)}><Check size={12} /> Activer</button>}
-              <button type="button" className="danger" disabled={Boolean(busy) || tpl.isActive} title={tpl.isActive ? "Impossible de supprimer le modèle actif" : "Supprimer"} onClick={() => remove(tpl)}><X size={12} /> Suppr.</button>
+              <button type="button" className="danger" disabled={Boolean(busy) || (tpl.isActive && !isReservedTemplate(tpl))} title={tpl.isActive && !isReservedTemplate(tpl) ? "Impossible de supprimer le modèle actif" : "Supprimer"} onClick={() => remove(tpl)}><X size={12} /> Suppr.</button>
             </div>
           </div>
         ))}
       </div>
 
       {editing && (
-        <TemplateModal value={editing} busy={busy === "tpl-save"} onClose={() => setEditing(null)} onSave={save} />
+        <TemplateModal value={editing} properties={properties} propertiesLoaded={propertiesLoaded} busy={busy === "tpl-save"} onClose={() => setEditing(null)} onSave={save} />
       )}
       {previewing && (
         <TemplatePreviewModal value={previewing} onClose={() => setPreviewing(null)} />
@@ -1106,7 +1122,39 @@ function TemplatesCard({ initial, onChanged }) {
 
 // Aperçu en lecture seule du contenu HTML d'un modèle (depuis la carte de liste).
 function TemplatePreviewModal({ value, onClose }) {
-  const previewHtml = templatePreviewHtml(value?.body);
+  const [leases, setLeases] = useState([]);
+  const [leaseId, setLeaseId] = useState("");
+  const [rendered, setRendered] = useState(null);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let off = false;
+    api.leases().then((rows) => { if (!off) setLeases((rows || []).filter((l) => l.status === "active")); }).catch(() => {});
+    return () => { off = true; };
+  }, []);
+
+  const pickLease = async (id) => {
+    setLeaseId(id);
+    setErr("");
+    if (!id) { setRendered(null); return; }
+    setLoading(true);
+    try {
+      const res = await api.previewContractTemplate(value.id, id);
+      setRendered(res?.content || "");
+    } catch (e) {
+      setRendered(null);
+      setErr(e?.message || "Aperçu impossible.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const leaseLabel = (l) => {
+    const who = [l.tenantFirstName, l.tenantLastName].filter(Boolean).join(" ").trim() || l.tenantName || `Bail #${l.id}`;
+    return [who, l.unitName || l.unitLabel || l.propertyName].filter(Boolean).join(" — ");
+  };
+  const previewHtml = templatePreviewHtml(rendered != null ? rendered : value?.body);
   return (
     <div className="modal-layer">
       <div className="modal-scrim" onClick={onClose} />
@@ -1122,6 +1170,15 @@ function TemplatePreviewModal({ value, onClose }) {
           <button type="button" onClick={onClose} aria-label={t("Fermer")}><X size={18} /></button>
         </div>
         <div className="domus-template-form">
+          <label style={{ display: "block", marginBottom: 10 }}>
+            <span style={{ display: "block", fontSize: 12, marginBottom: 4 }}>Voir avec un locataire (exemplaire réel, rien n'est enregistré)</span>
+            <select value={leaseId} onChange={(e) => pickLease(e.target.value)} style={{ width: "100%" }}>
+              <option value="">Modèle vierge (champs [ENTRE CROCHETS])</option>
+              {leases.map((l) => <option key={l.id} value={l.id}>{leaseLabel(l)}</option>)}
+            </select>
+          </label>
+          {loading && <p className="muted">Chargement…</p>}
+          {err && <p role="alert" style={{ color: "#c0392b" }}>{err}</p>}
           <div className="domus-template-preview" dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewHtml) }} />
         </div>
         <div className="domus-modal-footer">
@@ -1132,7 +1189,7 @@ function TemplatePreviewModal({ value, onClose }) {
   );
 }
 
-function TemplateModal({ value, busy, onClose, onSave }) {
+function TemplateModal({ value, properties = [], propertiesLoaded = false, busy, onClose, onSave }) {
   const [form, setForm] = useState(value);
   const [showPreview, setShowPreview] = useState(false);
   const textareaRef = useRef(null);
@@ -1187,6 +1244,17 @@ function TemplateModal({ value, busy, onClose, onSave }) {
             </label>
           </div>
           <label className="domus-property-field">
+            <span>{t("Réservé au bien")}</span>
+            <select value={form.propertyId || ""} onChange={(e) => set({ propertyId: e.target.value })}>
+              <option value="">{t("Tous les biens (modèle général)")}</option>
+              {form.propertyId && !properties.some((p) => String(p.id) === String(form.propertyId)) && (
+                <option value={form.propertyId}>{`${t("Bien")} #${form.propertyId}`}</option>
+              )}
+              {properties.map((p) => <option key={p.id} value={String(p.id)}>{p.name || `${t("Bien")} #${p.id}`}</option>)}
+            </select>
+            {!propertiesLoaded && <small className="muted">{t("Liste des biens indisponible : la valeur actuelle est conservée.")}</small>}
+          </label>
+          <label className="domus-property-field">
             <span>Description</span>
             <input value={form.description} onChange={(e) => set({ description: e.target.value })} placeholder="Optionnel" />
           </label>
@@ -1228,7 +1296,7 @@ function TemplateModal({ value, busy, onClose, onSave }) {
           )}
           <label className="domus-template-active">
             <input type="checkbox" checked={Boolean(form.isActive)} onChange={(e) => set({ isActive: e.target.checked })} />
-            <span>Définir comme modèle actif pour ce type</span>
+            <span>{form.propertyId ? t("Définir comme modèle actif pour ce bien") : t("Définir comme modèle actif pour ce type")}</span>
           </label>
         </div>
         <div className="domus-modal-footer">

@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api.js";
+import { isReservedTemplate, templatesForProperty } from "../contractTemplates.js";
 import { contractSignaturesHtml, downloadSignedContractPdf } from "../contractPdf.js";
 import { contractDraftMarkScreen, contractStatusMeta, escapeHtml, hasHtmlMarkup, hasSignedScan, isPaperSigned, isProofMissing, openContractPrint, signingUrlFromContract } from "../contractUtils.js";
 import { downloadSignedScan, scanNeedsProofModal } from "../signedScan.js";
@@ -1222,6 +1223,7 @@ function LeaseModal({ value, properties, units, tenants, currencyOptions = [], d
     api.contractTemplates().then((list) => { if (alive) setTemplates(Array.isArray(list) ? list : []); }).catch(() => {});
     return () => { alive = false; };
   }, [renew]);
+  const leaseTemplates = templatesForProperty(templates, form.propertyId || src?.propertyId);
   const renewSymbol = renew
     ? (src.currencySymbol || currencyOptions.find((o) => String(o.value) === String(src.currencyId))?.symbol || "")
     : "";
@@ -1314,7 +1316,7 @@ function LeaseModal({ value, properties, units, tenants, currencyOptions = [], d
                 label={t("Modèle de contrat")}
                 value={form.templateId || ""}
                 onChange={(templateId) => set({ templateId })}
-                options={[["", t("Modèle actif par défaut")], ...templates.map((tpl) => [String(tpl.id), `${tpl.name}${tpl.isActive ? ` (${t("actif")})` : ""}`])]}
+                options={[["", t("Modèle par défaut du bien")], ...leaseTemplates.map((tpl) => [String(tpl.id), `${tpl.name}${isReservedTemplate(tpl) ? ` (${t("réservé à ce bien")})` : ""}${tpl.isActive ? ` (${t("actif")})` : ""}`])]}
               />
             </section>
           )}

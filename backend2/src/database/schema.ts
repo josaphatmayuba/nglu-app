@@ -2016,6 +2016,8 @@ export const realEstateContractTemplates = mysqlTable("real_estate_contract_temp
   description: varchar("description", { length: 500 }),
   isActive: boolean("is_active").default(false).notNull(),
   isDeleted: tinyint("is_deleted").default(0).notNull(),
+  // Bien auquel le modele est reserve ; NULL = modele general.
+  propertyId: bigint("property_id", { mode: "number" }),
   version: int("version").default(1).notNull(),
   createdBy: bigint("created_by", { mode: "number" }),
   updatedBy: bigint("updated_by", { mode: "number" }),

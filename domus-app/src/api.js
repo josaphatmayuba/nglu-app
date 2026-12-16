@@ -732,6 +732,8 @@ export const api = {
 
   contractTemplates: () => get("/contract-templates"),
   contractTemplate: (id) => get(`/contract-templates/${id}`),
+  previewContractTemplate: (templateId, leaseId) =>
+    get(`/contracts/template-preview?templateId=${encodeURIComponent(templateId)}&leaseId=${encodeURIComponent(leaseId)}`),
   createContractTemplate: (b) => post("/contract-templates", b),
   updateContractTemplate: (id, b) => put(`/contract-templates/${id}`, b),
   activateContractTemplate: (id) => patch(`/contract-templates/${id}/activate`),
