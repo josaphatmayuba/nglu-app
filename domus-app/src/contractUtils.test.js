@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  auditDetails, auditEventLabel, auditIsSigned, contractDraftMark, contractDraftMarkScreen, contractPrintBody, contractStatusMeta, contractWatermark,
+  auditDetails, auditEventLabel, auditIsSigned, contractDraftMark, contractDraftMarkScreen, contractPrintBody, contractPrintHtml, isFullPageContract, contractStatusMeta, contractWatermark,
   hasSignedScan, isPaperSigned, isProofMissing,
 } from "./contractUtils.js";
 
@@ -100,5 +100,26 @@ describe("preuve manquante / mention écran", () => {
   it("mention PROJET pour brouillon / envoyé / vu seulement", () => {
     for (const status of ["draft", "sent", "viewed"]) expect(contractDraftMarkScreen({ status })).toBe("PROJET – non signé");
     expect(contractDraftMarkScreen({ status: "signed" })).toBe("");
+  });
+});
+
+describe("modele pleine page", () => {
+  const content = '<div class="dfc"><section>Bail<div data-sig="landlord"></div><div data-sig="tenant"></div></section></div>';
+
+  it("imprime le modele sans entete ni bloc de signatures Domus", () => {
+    const html = contractPrintHtml({ status: "draft", contractContent: content });
+    expect(html).toContain("margin: 0");
+    expect(html).not.toContain("doc-ref");
+    expect(html).toContain('<div data-sig="tenant"></div>');
+  });
+
+  it("place la signature du locataire dans son emplacement", () => {
+    const signatureData = `data:image/png;base64,${"A".repeat(700)}`;
+    const html = contractPrintHtml({ status: "signed", contractContent: content, signatureData });
+    expect(html).toContain('<div data-sig="tenant"><img');
+  });
+
+  it("ne change rien pour un contrat ordinaire", () => {
+    expect(isFullPageContract("<p>Contrat</p>")).toBe(false);
   });
 });

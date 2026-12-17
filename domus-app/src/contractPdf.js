@@ -1,5 +1,5 @@
 import jsPDF from "jspdf";
-import { CONTRACT_PRINT_CSS, companyTenantOf, contractPrintBody, escapeHtml, isPaperSigned, landlordSignatureOf } from "./contractUtils.js";
+import { CONTRACT_PRINT_CSS, companyTenantOf, contractPrintBody, escapeHtml, isPaperSigned, landlordSignatureOf, isFullPageContract, openContractPrint } from "./contractUtils.js";
 
 const formatDateTime = (value) => {
   if (!value) return "";
@@ -118,6 +118,11 @@ const PDF_OVERRIDE_CSS = `
 
 // Rend le contrat (m\u00eame design que la vue imprimable) et le t\u00e9l\u00e9charge automatiquement en PDF.
 export const downloadSignedContractPdf = async (contract, { generated = false } = {}) => {
+  // Modele pleine page : jsPDF ne sait pas rendre sa mise en page, on passe par l impression.
+  if (isFullPageContract(contract?.contractContent)) {
+    openContractPrint(contract, { generated });
+    return null;
+  }
   const pageWidthPx = 794; // A4 \u00e0 96dpi
   // jsPDF clone l'\u00e9l\u00e9ment source avec ses styles inline : l'h\u00f4te doit rester neutre
   // (aucun offset), c'est le wrapper non clon\u00e9 qui le sort de l'\u00e9cran.
