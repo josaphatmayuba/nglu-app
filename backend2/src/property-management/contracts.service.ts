@@ -13,6 +13,7 @@ import {
   realEstateContractAuditLogs,
   realEstateContractSigners,
   realEstateContracts,
+  realEstateLeaseFees,
   realEstateLeaseCotenants,
   realEstateSecurityDeposits,
   realEstateLeaseDocuments,
@@ -30,6 +31,7 @@ import type { DataUpdateAction, DataUpdateScope } from "../realtime/data-update-
 import { RealtimeDataPublisher } from "../realtime/realtime-data-publisher.service";
 import { SystemEmailService } from "../system-email/system-email.service";
 import type { SystemEmailType } from "../system-email/system-email.service";
+import { amountInWords } from "./amount-in-words";
 import { ContractTemplatesService } from "./contract-templates.service";
 import type { ContractTemplateType } from "./dto/contract-template.dto";
 import { CreateContractDto, SignContractDto } from "./dto/property-management.dto";
@@ -206,7 +208,26 @@ export class ContractsService {
 
     const vars = this.buildVariables(lease, company);
     const body = Number(lease.securityDeposit ?? 0) > 0 ? template.body : ContractsService.stripGuaranteeClause(template.body);
+    if (body.includes("[MONTANT DU SYNDIC]")) {
+      vars["MONTANT DU SYNDIC"] = await this.monthlySyndicAmount(lease.leaseId, orgId);
+    }
     return ContractTemplatesService.applyVariables(body, vars);
+  }
+
+  /** Total des frais de syndic mensuels actifs du bail (somme exacte, en centimes). Vide si aucun. */
+  private async monthlySyndicAmount(leaseId: number, orgId: number): Promise<string> {
+    const fees = await this.db
+      .select({ amount: realEstateLeaseFees.amount })
+      .from(realEstateLeaseFees)
+      .where(and(
+        eq(realEstateLeaseFees.organizationId, orgId),
+        eq(realEstateLeaseFees.leaseId, leaseId),
+        eq(realEstateLeaseFees.kind, "syndic"),
+        eq(realEstateLeaseFees.frequency, "monthly"),
+        eq(realEstateLeaseFees.isActive, 1),
+      ));
+    const cents = fees.reduce((sum, fee) => sum + Math.trunc(Number(fee.amount) * 100 + 0.5), 0);
+    return cents > 0 ? this.formatMoney((cents / 100).toFixed(2)) : "";
   }
 
   /**
@@ -294,6 +315,7 @@ export class ContractsService {
       "DATE DE FIN DE BAIL": endDate,
       "DATE DE FIN DE BAIL JJ/MM/AAAA": endDate,
       "MONTANT DU LOYER": rentAmount,
+      "MONTANT DU LOYER EN LETTRES": amountInWords(lease.rentAmount),
       "MONTANT DU LOYER AVEC DEVISE": this.formatMoneyWithCurrency(lease.rentAmount, lease),
       "MONTANT GARANTIE": securityDeposit,
       "MONTANT GARANTIE AVEC DEVISE": this.formatMoneyWithCurrency(lease.securityDeposit, lease),

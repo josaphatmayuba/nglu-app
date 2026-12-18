@@ -161,8 +161,50 @@ function plainContractHtml(content) {
   return `<div class="plain-contract-content">${blocks.join("")}</div>`;
 }
 
+// Modele « pleine page » (mise en page fournie par le modele lui-meme) : racine class="dfc".
+export function isFullPageContract(value = "") {
+  return /<div[^>]*\sclass="dfc"/.test(String(value || ""));
+}
+
+function fullPagePrintHtml(contract, { generated = false, withSignatures = true } = {}) {
+  const wm = contractWatermark(contract, generated);
+  const slot = (content, who, src) => content.replace(
+    `<div data-sig="${who}"></div>`,
+    withSignatures && isRealSignature(src)
+      ? `<div data-sig="${who}"><img src="${src}" alt="Signature" style="max-height:14mm;max-width:55mm" /></div>`
+      : `<div data-sig="${who}"></div>`,
+  );
+  let body = String(contract?.contractContent || "");
+  // Une signature par page signee (contrat et annexes).
+  const count = (body.match(/data-sig="landlord"/g) || []).length;
+  for (let i = 0; i < count; i += 1) {
+    body = slot(body, "landlord", landlordSignatureOf(contract));
+    body = slot(body, "tenant", contract?.signatureData);
+  }
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Contrat ${escapeHtml(contractRef(contract))}</title>
+  <style>
+    @page { size: letter; margin: 0; }
+    body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .print-actions { padding: 8px; font-family: Arial, sans-serif; font-size: 12px; }
+    .contract-watermark { position: fixed; top: 45%; left: 0; right: 0; text-align: center; font: 700 48px Arial; color: rgba(0,0,0,.09); transform: rotate(-30deg); }
+    @media print { .print-actions { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="print-actions"><button type="button">Imprimer / PDF</button> Marges : aucune, graphiques d'arrière-plan activés.</div>
+  ${wm ? `<div class="contract-watermark" aria-hidden="true">${escapeHtml(wm)}</div>` : ""}
+  ${body}
+</body>
+</html>`;
+}
+
 function contractContentHtml(value = "") {
   const content = String(value || "");
+  if (isFullPageContract(content)) return content;
   return hasHtmlMarkup(content)
     ? decorateContractContent(content)
     : plainContractHtml(content);
@@ -459,6 +501,7 @@ export function contractPrintBody(contract, { generated = false, forScreen = tru
 }
 
 export function contractPrintHtml(contract, opts = {}) {
+  if (isFullPageContract(contract?.contractContent)) return fullPagePrintHtml(contract, opts);
   return `<!doctype html>
 <html>
 <head>
@@ -501,7 +544,10 @@ export function openContractPrint(contract, { autoPrint = true, onError, generat
   if (toggle && sigBox) {
     toggle.addEventListener("change", () => { sigBox.innerHTML = signatureGridHtml(contract, toggle.checked); });
   }
-  if (autoPrint && !toggle) {
+  // Pleine page : laisser les polices se charger avant d imprimer.
+  if (autoPrint && !toggle && isFullPageContract(contract?.contractContent)) {
+    setTimeout(triggerPrint, 1500);
+  } else if (autoPrint && !toggle) {
     if (win.document.readyState === "complete") setTimeout(triggerPrint, 250);
     else win.addEventListener("load", () => setTimeout(triggerPrint, 250));
   }
