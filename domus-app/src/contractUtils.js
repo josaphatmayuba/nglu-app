@@ -187,7 +187,7 @@ function fullPagePrintHtml(contract, { generated = false, withSignatures = true 
   <meta charset="utf-8" />
   <title>Contrat ${escapeHtml(contractRef(contract))}</title>
   <style>
-    @page { size: A4; margin: 0; }
+    @page { size: letter; margin: 0; }
     body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .print-actions { padding: 8px; font-family: Arial, sans-serif; font-size: 12px; }
     .contract-watermark { position: fixed; top: 45%; left: 0; right: 0; text-align: center; font: 700 48px Arial; color: rgba(0,0,0,.09); transform: rotate(-30deg); }

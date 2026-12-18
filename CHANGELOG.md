@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : contrat pleine page au format Letter (v3.300.2).** L impression des modèles `<div class="dfc">` (bail 51 bis Montfleury) passe de A4 à Letter ; les autres contrats ne changent pas.
 - **sécurité : vite 6.4.6 dans domus-app (v3.300.1).** Avis critique GHSA-p4f5-76q4-ffq7 (serveur de dev vite exposé) qui bloquait l audit CI de domus-app ; lockfile mis à jour (vite seulement).
 - **Domus : modèle de contrat « pleine page » (v3.300.0).** Un modèle dont la racine est `<div class="dfc">` (ex. bail 51 bis Montfleury : couverture, 2 pages, annexes) s imprime tel quel : marges 0, sans entête ni bloc de signatures Domus, signatures placées dans les emplacements `data-sig` ; le bouton PDF passe par l impression. Nouveaux champs `[MONTANT DU SYNDIC]` (frais de syndic mensuels actifs du bail) et `[MONTANT DU LOYER EN LETTRES]`. Les modèles existants ne changent pas.
 - **sécurité : semver 7.8.6 / 6.3.2 (v3.299.1).** Avis GHSA-rfgr-cjwv-66j6 (ReDoS, publié le 15/12) qui bloquait l audit CI de backend2, middleware, whatsapp-service et domus-app ; lockfiles mis à jour (semver seulement, sans audit fix --force).
