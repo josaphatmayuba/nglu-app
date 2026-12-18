@@ -3426,7 +3426,10 @@ export class PropertyManagementService implements OnModuleInit {
         throw new BadRequestException(`Le montant depasse le solde de ${bal ? bal.balance : "0.00"} ${bal?.currency.symbol || bal?.currency.code || ""}`.trim());
       }
     }
-    const proofUrl = (await this.saveProofFile(proof, `domus/payments/${orgId}/proofs`)) ?? input.proofUrl ?? null;
+    const proofUrl = (await this.saveProofFile(proof, `domus/payments/${orgId}/proofs`))
+      ?? input.proofUrl
+      ?? (await this.tenantProofOf(input.tenantProofPaymentId, Number(lease.id), orgId))
+      ?? null;
     // Registre d'imputations (bail flagge seulement) : valider l'imputation explicite AVANT toute ecriture.
     const allocFlagged = isLeaseFlagged(lease);
     if (allocFlagged && input.allocationMode === "manual") {
@@ -8191,6 +8194,24 @@ export class PropertyManagementService implements OnModuleInit {
    * pattern que TenantPortalService.getPublicPaymentProof / OwnerPortalService.
    * getPublicOwnerPaymentProof, cote gestionnaire authentifie cette fois.
    */
+  // Photo envoyee par le locataire (QR) sur une echeance en attente du MEME bail
+  // et de la MEME organisation : reprise par l'encaissement pour que la preuve
+  // reste visible sur le paiement enregistre. Sinon null (aucune erreur).
+  private async tenantProofOf(pendingId: number | undefined, leaseId: number, orgId: number): Promise<string | null> {
+    if (!pendingId) return null;
+    const [row] = await this.db
+      .select({ proofUrl: realEstateRentPayments.proofUrl, count: realEstateRentPayments.proofUploadCount })
+      .from(realEstateRentPayments)
+      .where(and(
+        eq(realEstateRentPayments.id, pendingId),
+        eq(realEstateRentPayments.organizationId, orgId),
+        eq(realEstateRentPayments.leaseId, leaseId),
+        eq(realEstateRentPayments.status, "pending"),
+      ))
+      .limit(1);
+    return row?.proofUrl && Number(row.count ?? 0) > 0 ? row.proofUrl : null;
+  }
+
   async paymentProofFile(id: number, orgId: number) {
     const rows = await this.paymentQuery(id, orgId).limit(1);
     if (!rows.length) throw new NotFoundException("Payment not found.");
