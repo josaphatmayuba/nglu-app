@@ -160,7 +160,7 @@ export class OwnerNotificationsService implements OnModuleInit {
       eventType: "payment_reminder",
       subject: "Rappel : loyer en retard — bail {reference}",
       body:
-        "Bonjour {tenantName}, loyer en retard de {lateLabel} ({amount}). Merci de régulariser. Bailleur : {ownerName}, {ownerPhone}.",
+        "Bonjour {tenantName}, loyer impayé {latePeriod} ({amount}). Merci de régulariser. Bailleur : {ownerName}, {ownerPhone}.",
     },
     {
       name: "Rappel de loyer — personne de contact",
@@ -313,6 +313,8 @@ export class OwnerNotificationsService implements OnModuleInit {
       "Bonjour {tenantName}, votre loyer est en retard de {lateLabel} ({amount}). Merci de régulariser rapidement. Bailleur : {ownerName}, {ownerPhone}.",
       // Meme texte stocke avec {monthlyRent} (constate en dev).
       "Bonjour {tenantName}, votre loyer est en retard de {lateLabel} ({monthlyRent}). Merci de régulariser rapidement. Bailleur : {ownerName}, {ownerPhone}.",
+      // v3.300.x : durée seule (« 1 mois ») ; remplacé par la période impayée {latePeriod}.
+      "Bonjour {tenantName}, loyer en retard de {lateLabel} ({amount}). Merci de régulariser. Bailleur : {ownerName}, {ownerPhone}.",
     ],
     payment_reminder_contact: "Bonjour, en tant que personne de contact de {tenantName}, nous vous informons que son loyer pour {address} est en retard de {lateLabel}. Montant du : {amount}. Merci de bien vouloir l'inviter a regulariser ce paiement aupres de {contacts}. — {companyName}",
     default_notice: [
@@ -654,6 +656,10 @@ export class OwnerNotificationsService implements OnModuleInit {
     // derivee de {daysLate} ; {daysLate} reste disponible pour les modeles existants.
     if (vars.daysLate != null && vars.lateLabel == null) {
       vars = { ...vars, lateLabel: this.lateLabel(Number(vars.daysLate)) };
+    }
+    // {latePeriod} (« du 15 juin au 15 juillet 2026 ») : repli sur la duree si inconnue.
+    if (vars.latePeriod == null && vars.lateLabel != null) {
+      vars = { ...vars, latePeriod: `de ${vars.lateLabel}` };
     }
     try {
       const [tpl] = await this.db

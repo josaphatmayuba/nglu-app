@@ -48,7 +48,7 @@ describe("createPayment sur un bail termine", () => {
   });
 });
 
-function makeReminder(phone: string | null = "+243900000000") {
+function makeReminder(phone: string | null = "+243900000000", latePeriod?: string) {
   const sent: any[] = [];
   const rows = [{ name: "Marie Kabongo Tshala", firstName: "Marie", customerId: 7, phone, email: null, isPrincipal: true }];
   const db: any = {
@@ -60,7 +60,8 @@ function makeReminder(phone: string | null = "+243900000000") {
     renderMessage: async (_e: string, fb: string, vars: any) => Object.entries(vars).reduce((t, [k, v]) => t.replace(`{${k}}`, String(v)), fb),
     fitOneSms: (t: string) => t,
   };
-  return { service: new RentReminderService(db, sms as any, {} as any, {} as any, on), sent, db };
+  const pm: any = latePeriod === undefined ? undefined : { latePeriodForLease: async () => latePeriod };
+  return { service: new RentReminderService(db, sms as any, {} as any, {} as any, on, pm), sent, db };
 }
 
 describe("relance d'un bail termine", () => {
@@ -75,6 +76,15 @@ describe("relance d'un bail termine", () => {
     expect(m).toContain("150,50 $");
     expect(m).toContain("Bonjour Marie,");
     expect(m).not.toContain("B-5");
+    expect(m).not.toMatch(/\{/);
+    expect(smsSegments(m).segments ?? 1).toBe(1);
+  });
+
+  it("cite la periode impayee de l'ancien bail ({latePeriod}), toujours 1 segment", async () => {
+    const { service, sent } = makeReminder("+243900000000", "du 15 janvier au 15 mars 2026");
+    await service.runLeaseReminder(5, ORG);
+    const m: string = sent[0].message;
+    expect(m).toContain("impayé du 15 janvier au 15 mars 2026");
     expect(m).not.toMatch(/\{/);
     expect(smsSegments(m).segments ?? 1).toBe(1);
   });
