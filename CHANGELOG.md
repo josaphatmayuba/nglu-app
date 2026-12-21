@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : relance avec période impayée, migration du modèle stocké avec `{monthlyRent}` (v3.301.1).** Cette variante de l ancien défaut (constatée en dev) n était pas reconnue et restait sur « en retard de {lateLabel} ».
 - **Domus : la relance de loyer en retard cite la période impayée (v3.301.0).** Nouvelle variable `{latePeriod}` (« du 15 juin au 15 juillet 2026 », « de juin et juillet 2026 », échéances consécutives fusionnées, résumé au-delà de 2 périodes), même calcul d échéances que le préavis (grâce dépassée seulement). Le modèle par défaut devient « loyer impayé {latePeriod} ({amount}) » (ancien défaut non personnalisé migré au démarrage) ; repli sur la durée si la période est inconnue. Ajoutée aussi à l email de relance et à la relance d arriéré d un ancien bail.
 - **Domus : la photo de paiement envoyée par le locataire reste visible (v3.300.3).** Les formulaires d encaissement l affichent déjà jointe (bouton « Voir ») et le paiement enregistré la garde (`tenantProofPaymentId`, vérifié même bail et même organisation) ; le détail d un mois payé montre « Quittance signée » au lieu de « Aucune quittance signée jointe » quand la photo est restée sur l échéance ; bouton « Preuve » sur les paiements en attente du mois.
 - **Domus : contrat pleine page au format Letter (v3.300.2).** L impression des modèles `<div class="dfc">` (bail 51 bis Montfleury) passe de A4 à Letter ; les autres contrats ne changent pas.
