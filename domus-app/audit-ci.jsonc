@@ -9,6 +9,10 @@
     // picomatch <= 4.0.7 (GHSA-fc5q-39xc-vjpf, ReDoS extglob) : avis elargi le 2026-11-18, AUCUNE version corrigee publiee.
     // Outillage seulement (vite/tinyglobby/rollup/workbox, jest, @nestjs/cli/schematics), jamais importe dans src/,
     // motifs glob ecrits par nous, jamais fournis par un utilisateur. A retirer des qu'une version corrigee sort.
-    "GHSA-fc5q-39xc-vjpf"
+    "GHSA-fc5q-39xc-vjpf",
+    // plist < 5.0.1 (GHSA-rwwr-mcmf-whxp, recursion du parseur de plist BINAIRE) : correctif seulement en 5.x ESM-only,
+    // alors que @capacitor/cli 9.2 et native-run exigent ^3.1 (require CJS). Outillage cap sync seulement, sur nos propres
+    // fichiers du projet iOS ; absent du bundle et de l'APK. A retirer des que @capacitor/cli passe a plist >= 5.0.1.
+    "GHSA-rwwr-mcmf-whxp"
   ]
 }
