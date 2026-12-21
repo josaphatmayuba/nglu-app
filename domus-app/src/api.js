@@ -205,6 +205,21 @@ async function openAuthenticatedFile(path) {
   }
 }
 
+/** Telecharge un fichier protege par JWT (fetch+blob, jamais de token dans l'URL). */
+async function downloadAuthenticatedFile(path, baseName = "fichier") {
+  const blob = await fetchAuthenticatedBlob(path);
+  const ext = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" }[(blob.type || "").split(";")[0]] || "";
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = ext ? `${baseName}.${ext}` : baseName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+  return { downloaded: true };
+}
+
 /**
  * Recupere un fichier protege par JWT comme Blob, sans jamais mettre le token
  * dans l'URL. Utilise par les apercus <img> (ReceiptField) via un hook qui
@@ -531,6 +546,8 @@ export const api = {
   // Justificatif (recu) d'un cout de maintenance — verifie l'appartenance a
   // l'organisation du JWT avant de streamer le fichier (meme pattern que paymentProofUrl).
   maintenanceCostReceiptUrl: (costId) => openAuthenticatedFile(`/maintenance/costs/${costId}/receipt-file`),
+  maintenanceCostReceiptDownload: (costId) => downloadAuthenticatedFile(`/maintenance/costs/${costId}/receipt-file`, `recu-cout-${costId}`),
+  maintenanceCostPaymentReceiptDownload: (paymentId) => downloadAuthenticatedFile(`/maintenance/costs/payments/${paymentId}/receipt-file`, `recu-versement-${paymentId}`),
 
   // Dépenses par propriété (SCRUM-310) — filtres query optionnels.
   propertyExpenses: ({ propertyId, category, dateFrom, dateTo } = {}) => {
