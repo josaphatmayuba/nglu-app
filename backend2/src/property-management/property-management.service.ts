@@ -127,7 +127,7 @@ import { planDepositApplication, monthsLabelFromLines, eligibleDues, type Deposi
 import { TenantPortalService } from "./tenant-portal.service";
 import { joinRecipientNames, OwnerNotificationsService } from "./owner-notifications.service";
 import { GeocodingService } from "./geocoding.service";
-import { formatMoneyFr, loadLeaseTotalDue, resolveCurrencySymbol, loadOverdueByLease, readOverdueGraceDays, loadFlaggedDueStates, coverDuesSequentially, splitNoticeDues, noticePeriodLabel, type LeaseDueEntry, type NoticeDueLine } from "./lease-overdue";
+import { formatMoneyFr, loadLeaseTotalDue, resolveCurrencySymbol, loadOverdueByLease, readOverdueGraceDays, loadFlaggedDueStates, coverDuesSequentially, splitNoticeDues, noticePeriodLabel, latePeriodLabel, type LeaseDueEntry, type NoticeDueLine } from "./lease-overdue";
 import { cycleMonths, anchoredPeriodDays, isLegacyAnchoredPeriod, applyCoverage, roundMoney, addBillingCycle as addScheduleCycle, parseDateOnly as parseScheduleDate } from "./lease-schedule";
 import {
   assignPaidRows,
@@ -3426,7 +3426,10 @@ export class PropertyManagementService implements OnModuleInit {
         throw new BadRequestException(`Le montant depasse le solde de ${bal ? bal.balance : "0.00"} ${bal?.currency.symbol || bal?.currency.code || ""}`.trim());
       }
     }
-    const proofUrl = (await this.saveProofFile(proof, `domus/payments/${orgId}/proofs`)) ?? input.proofUrl ?? null;
+    const proofUrl = (await this.saveProofFile(proof, `domus/payments/${orgId}/proofs`))
+      ?? input.proofUrl
+      ?? (await this.tenantProofOf(input.tenantProofPaymentId, Number(lease.id), orgId))
+      ?? null;
     // Registre d'imputations (bail flagge seulement) : valider l'imputation explicite AVANT toute ecriture.
     const allocFlagged = isLeaseFlagged(lease);
     if (allocFlagged && input.allocationMode === "manual") {
@@ -6305,6 +6308,8 @@ export class PropertyManagementService implements OnModuleInit {
     const contacts =
       propertyContacts.contacts || `${companyName}${companyPhone ? ` au ${companyPhone}` : ""}`;
 
+    // {latePeriod} : periode(s) impayee(s) en toutes lettres (bail en cours seulement).
+    const latePeriod = lease.status === "ended" ? "" : await this.latePeriodForLease(Number(leaseId), orgId).catch(() => "");
     const tpl = await this.db
       .select({ subject: emailTemplates.subject, body: emailTemplates.body })
       .from(emailTemplates)
@@ -6332,6 +6337,7 @@ export class PropertyManagementService implements OnModuleInit {
           .replace(/\{firstName\}/g, tenantName)
           .replace(/\{reference\}/g, lease.reference || "")
           .replace(/\{amount\}/g, rentDisplay)
+          .replace(/\{latePeriod\}/g, latePeriod)
           .replace(/\{companyName\}/g, companyName)
           .replace(/\{ownerContact\}/g, propertyContacts.ownerContact)
           .replace(/\{managerContact\}/g, propertyContacts.managerContact)
@@ -6641,6 +6647,16 @@ export class PropertyManagementService implements OnModuleInit {
    * le bail est flagge, sinon couverture en montant. Partage par le preavis
    * et le recapitulatif de resiliation (retard reel = grace depassee).
    */
+  /**
+   * {latePeriod} des relances : periode(s) dont la grace est depassee, meme source
+   * que le preavis (« du 15 juin au 15 juillet 2026 »). Vide si rien en retard.
+   */
+  async latePeriodForLease(leaseId: number, orgId: number): Promise<string> {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    const { lines, graceDays, today, decimals } = await this.noticeDueLines(lease, leaseId, orgId);
+    return latePeriodLabel(splitNoticeDues(lines, today, graceDays, decimals).late, (lease as any).billingCycle);
+  }
+
   private async noticeDueLines(lease: any, leaseId: number, orgId: number) {
     // Couverture en montant : total deja verse / loyer mensuel. Les echeances
     // "pending" (generees mais non encaissees) ne comptent pas comme payees.
@@ -8191,6 +8207,24 @@ export class PropertyManagementService implements OnModuleInit {
    * pattern que TenantPortalService.getPublicPaymentProof / OwnerPortalService.
    * getPublicOwnerPaymentProof, cote gestionnaire authentifie cette fois.
    */
+  // Photo envoyee par le locataire (QR) sur une echeance en attente du MEME bail
+  // et de la MEME organisation : reprise par l'encaissement pour que la preuve
+  // reste visible sur le paiement enregistre. Sinon null (aucune erreur).
+  private async tenantProofOf(pendingId: number | undefined, leaseId: number, orgId: number): Promise<string | null> {
+    if (!pendingId) return null;
+    const [row] = await this.db
+      .select({ proofUrl: realEstateRentPayments.proofUrl, count: realEstateRentPayments.proofUploadCount })
+      .from(realEstateRentPayments)
+      .where(and(
+        eq(realEstateRentPayments.id, pendingId),
+        eq(realEstateRentPayments.organizationId, orgId),
+        eq(realEstateRentPayments.leaseId, leaseId),
+        eq(realEstateRentPayments.status, "pending"),
+      ))
+      .limit(1);
+    return row?.proofUrl && Number(row.count ?? 0) > 0 ? row.proofUrl : null;
+  }
+
   async paymentProofFile(id: number, orgId: number) {
     const rows = await this.paymentQuery(id, orgId).limit(1);
     if (!rows.length) throw new NotFoundException("Payment not found.");

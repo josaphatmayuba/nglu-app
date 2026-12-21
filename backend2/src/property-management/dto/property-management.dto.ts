@@ -512,6 +512,13 @@ export class CreateRentPaymentDto {
   @IsString()
   proofUrl?: string | null;
 
+  @ApiPropertyOptional({ example: 812, description: "Echeance en attente du meme bail dont on reprend la photo envoyee par le locataire (si aucun fichier joint)." })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  tenantProofPaymentId?: number;
+
   @ApiPropertyOptional({ description: "Confirmation explicite d'un paiement sur un bail TERMINE (dette d'ancien locataire). Sans elle : 409 ENDED_LEASE_CONFIRM_REQUIRED." })
   @IsOptional()
   @Transform(({ value }) => value === true || value === "true" || value === 1 || value === "1")
@@ -550,7 +557,7 @@ export class CreateRentPaymentDto {
 // Confirmation d'une echeance 'pending' generee retroactivement : memes
 // champs que CreateRentPaymentDto mais sans leaseId (deja connu via l'ID
 // de la ligne pending a confirmer).
-export class ConfirmPendingPaymentDto extends OmitType(CreateRentPaymentDto, ["leaseId", "syndicAmount"] as const) {}
+export class ConfirmPendingPaymentDto extends OmitType(CreateRentPaymentDto, ["leaseId", "syndicAmount", "tenantProofPaymentId"] as const) {}
 
 // Refus du justificatif d'une echeance 'pending' : le motif est obligatoire,
 // il est montre au locataire (portail + SMS) pour qu'il puisse renvoyer.

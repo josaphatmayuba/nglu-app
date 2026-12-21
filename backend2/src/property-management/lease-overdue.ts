@@ -638,6 +638,63 @@ export function noticePeriodLabel(l: NoticeDueLine): string {
 }
 
 /**
+ * {latePeriod} des relances : periode(s) impayee(s) en toutes lettres, de jour
+ * d'echeance a jour d'echeance (« du 15 juin au 15 juillet 2026 »), ou en mois
+ * quand le bail tombe le 1er (« de juin et juillet 2026 »). Les echeances qui se
+ * suivent sont fusionnees ; au-dela de 2 periodes separees, on resume (1 SMS max).
+ * Vide si aucune echeance n'est en retard.
+ */
+export function latePeriodLabel(late: NoticeDueLine[], billingCycle?: string | null): string {
+  if (!late.length) return "";
+  const addDays = (s: string, n: number) => new Date(parseDateOnly(s).getTime() + n * DAY_MS);
+  // Fin EXCLUSIVE de chaque echeance = debut de la suivante (« au 15 juillet »).
+  const spans = [...late]
+    .sort((a, b) => a.periodStart.localeCompare(b.periodStart))
+    .map((l) => ({
+      start: parseDateOnly(l.periodStart),
+      end: l.periodEnd ? addDays(l.periodEnd, 1) : addBillingCycle(parseDateOnly(l.periodStart), billingCycle, 1),
+    }));
+  const groups: Array<{ start: Date; end: Date }> = [];
+  for (const s of spans) {
+    const g = groups[groups.length - 1];
+    if (g && s.start.getTime() <= g.end.getTime()) g.end = new Date(Math.max(g.end.getTime(), s.end.getTime()));
+    else groups.push({ ...s });
+  }
+  const fmt = (d: Date, o: Intl.DateTimeFormatOptions) => d.toLocaleDateString("fr-FR", { ...o, timeZone: "UTC" });
+  const year = (d: Date) => d.getUTCFullYear();
+  const dayMonth = (d: Date) => fmt(d, { day: "numeric", month: "long" }).replace(/^1 /, "1er ");
+  const dayMonthYear = (d: Date) => `${dayMonth(d)} ${year(d)}`;
+  const monthOnly = (d: Date) => fmt(d, { month: "long" });
+  const monthYear = (d: Date) => fmt(d, { month: "long", year: "numeric" });
+  const byMonths = groups.every((g) => g.start.getUTCDate() === 1 && g.end.getUTCDate() === 1);
+
+  const one = (g: { start: Date; end: Date }, prefix: boolean): string => {
+    if (byMonths) {
+      const last = new Date(g.end.getTime() - DAY_MS); // dernier mois couvert
+      const n = (year(last) - year(g.start)) * 12 + last.getUTCMonth() - g.start.getUTCMonth() + 1;
+      const sameYear = year(g.start) === year(last);
+      const first = sameYear ? monthOnly(g.start) : monthYear(g.start);
+      const body = n === 1 ? monthYear(g.start) : n === 2 ? `${first} et ${monthYear(last)}` : `${first} à ${monthYear(last)}`;
+      return prefix ? `de ${body}` : body;
+    }
+    const from = year(g.start) === year(g.end) ? dayMonth(g.start) : dayMonthYear(g.start);
+    return `du ${from} au ${dayMonthYear(g.end)}`;
+  };
+
+  if (groups.length === 1) return one(groups[0], true);
+  if (groups.length === 2) {
+    return byMonths
+      ? `de ${one(groups[0], false)} et ${one(groups[1], false)}`
+      : `${one(groups[0], true)} et ${one(groups[1], true)}`; // jours : toujours « du … au … »
+  }
+  const first = groups[0].start;
+  const end = groups[groups.length - 1].end;
+  return byMonths
+    ? `sur ${late.length} mois entre ${monthYear(first)} et ${monthYear(new Date(end.getTime() - DAY_MS))}`
+    : `sur ${late.length} échéances entre le ${dayMonthYear(first)} et le ${dayMonthYear(end)}`;
+}
+
+/**
  * Total du (= « Reste a payer » de la carte Loyers) d'un bail a la date du jour,
  * pret pour {amount} : « 4 645,16 $ ». Charge les paiements regles.
  */

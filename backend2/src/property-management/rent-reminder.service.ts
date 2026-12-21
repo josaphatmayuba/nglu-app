@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { and, eq, gte, isNotNull, lte, or, sql } from "drizzle-orm";
 import { env } from "../config/env";
@@ -19,6 +19,7 @@ import { TenantPortalService } from "./tenant-portal.service";
 import { joinRecipientNames, LeaseRecipient, OwnerNotificationsService } from "./owner-notifications.service";
 import { loadFlaggedDueStates, loadLeaseOverdueAmount, readOverdueGraceDays, resolveCurrencySymbol, type LeaseDueState } from "./lease-overdue";
 import { isLeaseFlagged } from "./lease-allocation";
+import { PropertyManagementService } from "./property-management.service";
 import { loadSignedLeaseIds } from "./lease-contract-signed";
 import { loadEndedLeaseBalances, loadLastReminders, FORMER_DEBT_STATUS } from "./former-debt";
 import { formatDateOnly, parseDateOnly } from "./lease-schedule";
@@ -46,7 +47,19 @@ export class RentReminderService {
     private readonly emails: SystemEmailService,
     private readonly tenantPortal: TenantPortalService,
     private readonly ownerNotifications: OwnerNotificationsService,
+    // {latePeriod} (periode impayee) : meme calcul d'echeances que le preavis.
+    @Optional() @Inject(forwardRef(() => PropertyManagementService))
+    private readonly propertyManagement?: PropertyManagementService,
   ) {}
+
+  /**
+   * {latePeriod} : « du 15 juin au 15 juillet 2026 ». Absent si le calcul echoue
+   * ou ne trouve aucune echeance en retard : renderMessage retombe alors sur la duree.
+   */
+  private async latePeriodVar(leaseId: number, orgId: number): Promise<{ latePeriod?: string }> {
+    const label = await this.propertyManagement?.latePeriodForLease(leaseId, orgId).catch(() => "");
+    return label ? { latePeriod: label } : {};
+  }
 
   /**
    * Config des rappels, lue dans Reglages (appSetting) par organisation.
@@ -133,12 +146,16 @@ export class RentReminderService {
     let skipped = 0;
     let smsError: string | null = null;
     const multi = recipients.length > 1;
+    // {latePeriod} : periode(s) impayee(s) de l'ancien bail (« du 15 janvier au 15 mars 2026 »).
+    const { latePeriod } = await this.latePeriodVar(leaseId, orgId);
     for (const r of recipients) {
       const first = (r.firstName || r.name || "").trim().split(/\s+/)[0] || "Locataire";
       const msg = await this.ownerNotifications.renderMessage(
         "payment_reminder_former",
-        "Bonjour {firstName}, il reste {amount} sur votre ancien bail {address}. Merci de regulariser. {companyName}",
-        { firstName: first.slice(0, 20), amount, address: prop?.name || "", companyName },
+        latePeriod
+          ? "Bonjour {firstName}, il reste {amount} sur votre ancien bail {address}, impayé {latePeriod}. Merci de regulariser. {companyName}"
+          : "Bonjour {firstName}, il reste {amount} sur votre ancien bail {address}. Merci de regulariser. {companyName}",
+        { firstName: first.slice(0, 20), amount, address: prop?.name || "", companyName, latePeriod: latePeriod || "" },
       );
       if (!r.phone) {
         notePreviewMissing(`Ancien locataire · ${r.name} · bail ${bal.reference || leaseId}`);
@@ -319,6 +336,7 @@ export class RentReminderService {
           monthlyRent: amount,
           address: place,
           daysLate: String(daysLate),
+          ...(await this.latePeriodVar(Number(lease.leaseId), Number(lease.organizationId))),
           companyName,
           contactPhone: contactLine,
           ownerContact: propertyContacts.ownerContact,
@@ -344,7 +362,7 @@ export class RentReminderService {
             };
             const tenantMsg = await this.ownerNotifications.renderMessage(
               "payment_reminder",
-              "Bonjour {tenantName}, loyer en retard de {lateLabel} ({amount}). Merci de régulariser. Bailleur : {ownerName}, {ownerPhone}.",
+              "Bonjour {tenantName}, loyer impayé {latePeriod} ({amount}). Merci de régulariser. Bailleur : {ownerName}, {ownerPhone}.",
               vars,
               { tenantId: r.customerId },
             );

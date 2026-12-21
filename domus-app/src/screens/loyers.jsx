@@ -696,13 +696,15 @@ function TenantPayCard({ card, index, onPay, onConfirm, onReceipt, onGenerateMis
                 }
                 if (k === "paid") {
                   const pp = payForMonth(i);
+                  // Photo du locataire restee sur l'echeance du mois (encaissement sans reprise).
+                  const proofRow = pp?.proofUrl ? pp : list.find((p) => isTenantReceipt(p) && monthKey(p.periodStart || p.paymentDate) === monthKey(d)) || null;
                   return (
                     <div className="immo-pay-panel">
                       <strong>{fmtMonthYear(d)} · {t("payé")}</strong>
                       {pp && <div className="immo-pay-row"><span>{t("Paiement")}</span><strong>{money(pp.amount, pp.currencySymbol || cur)}{pp.paymentDate ? ` · ${new Date(`${String(pp.paymentDate).slice(0, 10)}T12:00:00`).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</strong></div>}
                       {pp?.method && <div className="immo-pay-row"><span>{t("Moyen de paiement")}</span><strong>{paymentMethodLabel(pp.method)}</strong></div>}
-                      {pp?.proofUrl ? (
-                        <button type="button" className="immo-btn primary" onClick={() => setProofOpen(pp)}>
+                      {proofRow ? (
+                        <button type="button" className="immo-btn primary" onClick={() => setProofOpen(proofRow)}>
                           <FileDown size={14} /> {t("Quittance signée")}
                         </button>
                       ) : (
@@ -861,11 +863,18 @@ function DueMonthPanel({ card, index, kind, label, onPay, onConfirm, onReceipt, 
       {pendingPays.map((p) => (
         <div key={p.id}>
           <div className="immo-pay-row"><span>{t("En attente")}</span><strong>{moneyExact(p.amount, p.currencySymbol || symbol)}{p.paymentDate ? ` · ${new Date(p.paymentDate).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</strong></div>
-          {onConfirm && (
+          {(onConfirm || p.proofUrl) && (
             <div className="immo-pay-mini-actions">
-              <button type="button" className="immo-btn primary" onClick={() => onConfirm(p)}>
-                <Check size={14} /> {t("Confirmer")}
-              </button>
+              {onConfirm && (
+                <button type="button" className="immo-btn primary" onClick={() => onConfirm(p)}>
+                  <Check size={14} /> {t("Confirmer")}
+                </button>
+              )}
+              {p.proofUrl && (
+                <button type="button" className="immo-btn" onClick={() => setProofOpen(p)}>
+                  <FileDown size={14} /> {t("Preuve")}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -981,6 +990,8 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
   // Pré-rempli avec le SOLDE réel (gère les retards cumulés + partiels) ; à défaut, un mois.
   // payAmount/payLabel : « jusqu'à ce mois » quand on arrive depuis le détail d'un mois de la frise.
   const computedAmount = String(card.payAmount ?? (fullBalance || monthRent || ""));
+  const tenantReceipt = pendingTenantReceipt(card.list, card.lease?.id);
+  const [viewingReceipt, setViewingReceipt] = useState(null);
   const [amount, setAmount] = useState(computedAmount);
   const [method, setMethod] = useState(null);
   const [receivedBy, setReceivedBy] = useState("");
@@ -1021,6 +1032,7 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
         ...(dueLease ? allocationPayload(alloc) : {}),
         ...(syn?.syndicAmount > 0 ? { syndicAmount: syn.syndicAmount } : {}),
         ...(ended ? { confirmEndedLease: true } : {}),
+        ...(!proofFile && tenantReceipt ? { tenantProofPaymentId: Number(tenantReceipt.id) } : {}),
       }, proofFile);
       onPaid(`Paiement de ${money(amountNum, card.symbol)} enregistré pour ${card.name}${created?.allocationWarning ? ` — ${typeof created.allocationWarning === "string" ? created.allocationWarning : created.allocationWarning.message || ""}` : ""}`);
     } catch (e) {
@@ -1106,6 +1118,8 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
             </>
           )}
           <label className="immo-field-label">Preuve de paiement (optionnel)</label>
+          {tenantReceipt && !proofFile && <TenantProofRow receipt={tenantReceipt} onView={setViewingReceipt} />}
+          {viewingReceipt && <ProofModal path={`/leases/payments/${viewingReceipt.id}/proof-file`} title={t("Photo envoyée par le locataire")} onClose={() => setViewingReceipt(null)} />}
           <input
             id="quickpay-proof-input"
             type="file"
@@ -1947,6 +1961,25 @@ export function Loyers({ go }) {
 // proofUrl sert aussi a la preuve jointe par le gestionnaire a l'encaissement :
 // seul proofUploadCount > 0 garantit que la photo vient du locataire (QR).
 const isTenantReceipt = (p) => Boolean(p?.proofUrl) && Number(p?.proofUploadCount || 0) > 0;
+// Derniere photo envoyee par le locataire sur une echeance EN ATTENTE du bail :
+// reprise par l'encaissement (tenantProofPaymentId) pour rester sur le paiement.
+export function pendingTenantReceipt(rows, leaseId) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((p) => p.status === "pending" && isTenantReceipt(p) && (leaseId == null || String(p.leaseId) === String(leaseId)))
+    .sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+}
+// Bloc « photo du locataire deja jointe » des formulaires d'encaissement.
+function TenantProofRow({ receipt, onView }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 12, border: "1px solid #a7f3d0", background: "#ecfdf5", marginBottom: 6 }}>
+      <CheckCircle2 size={18} color="#10b981" style={{ flex: "none" }} />
+      <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{t("Photo envoyée par le locataire")}</span>
+      <button type="button" className="immo-btn" style={{ fontSize: 12 }} onClick={() => onView(receipt)}>
+        <FileDown size={14} /> {t("Voir")}
+      </button>
+    </div>
+  );
+}
 const RECEIPT_PAID_DAYS = 30;
 
 // Quittances a afficher : toutes celles en attente (a verifier) puis les
@@ -2128,6 +2161,7 @@ export function Paiement({ go }) {
   const [receivedBy, setReceivedBy] = useState("");
   // Preuve de paiement (photo/scan reçu, capture mobile money) — optionnelle, tous moyens.
   const [proofFile, setProofFile] = useState(null);
+  const [viewingReceipt, setViewingReceipt] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(null);
   const [err, setErr] = useState(null);
@@ -2137,6 +2171,7 @@ export function Paiement({ go }) {
   const toast = useToast();
 
   const lease = active.find((l) => String(l.id) === String(leaseId)) || null;
+  const tenantReceipt = lease ? pendingTenantReceipt(data?.payments, lease.id) : null;
   const [q, setQ] = useState("");
   // Baux tries par urgence (retard → en attente → a jour) avec leur solde du.
   const cards = useMemo(() => {
@@ -2213,6 +2248,7 @@ export function Paiement({ go }) {
         ...(lease?.currencyId ? { currencyId: Number(lease.currencyId) } : {}),
         ...(isDuesLease(lease) ? allocationPayload(alloc) : {}),
         ...(syn?.syndicAmount > 0 ? { syndicAmount: syn.syndicAmount } : {}),
+        ...(!proofFile && tenantReceipt ? { tenantProofPaymentId: Number(tenantReceipt.id) } : {}),
       }, proofFile);
       setDone(payment || { amount: amountNum, method: methodMeta?.label });
       setStep(4);
@@ -2396,6 +2432,8 @@ export function Paiement({ go }) {
             )}
 
             <div className="kpi-label" style={{ margin: "14px 0 6px" }}>Preuve de paiement <span className="muted" style={{ fontWeight: 400 }}>(optionnel)</span></div>
+            {tenantReceipt && !proofFile && <TenantProofRow receipt={tenantReceipt} onView={setViewingReceipt} />}
+            {viewingReceipt && <ProofModal path={`/leases/payments/${viewingReceipt.id}/proof-file`} title={t("Photo envoyée par le locataire")} onClose={() => setViewingReceipt(null)} />}
             <input id="rent-proof-input" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
               style={{ display: "none" }} onChange={(e) => { setProofFile(e.target.files?.[0] || null); e.target.value = ""; }} />
             {proofFile ? (
@@ -2437,7 +2475,7 @@ export function Paiement({ go }) {
             <Line k="Moyen de paiement" v={methodMeta?.label || "—"} />
             <Line k={refLabel} v={refValue || "—"} />
             {activeKey === "cash" && <Line k="Reçu par" v={receivedBy.trim() || "—"} />}
-            <Line k="Preuve jointe" v={proofFile ? proofFile.name : "Aucune"} />
+            <Line k="Preuve jointe" v={proofFile ? proofFile.name : tenantReceipt ? "Photo du locataire" : "Aucune"} />
             <Line k="Date" v={fmtDateLong(today())} />
             <p className="muted" style={{ fontSize: 12, margin: "12px 0 0", display: "flex", gap: 6, alignItems: "flex-start" }}>
               <CheckCircle2 size={14} style={{ flex: "none", marginTop: 1 }} />
