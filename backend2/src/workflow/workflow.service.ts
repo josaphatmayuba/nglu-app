@@ -178,8 +178,10 @@ export class WorkflowService {
 
     // Une fois le circuit entierement approuve, comptabilise l'ecriture differee
     // (ledger_pending_entries -> journal). Hors transaction workflow ; no-op si rien en attente.
+    // Resultat renvoye : une approbation sans ecriture ne doit plus etre silencieuse (BUGS #108).
+    let ledgerResult: { posted: boolean; reason?: string; journalEntryId?: number } | null = null;
     if (result.status === "approved" && result.entityType && result.entityId) {
-      await this.ledger.approveAndPost(result.entityType, String(result.entityId), orgId, userId);
+      ledgerResult = await this.ledger.approveAndPost(result.entityType, String(result.entityId), orgId, userId);
       // Hooks metier post-approbation (ex. SMS proprietaire). Best-effort : jamais bloquant.
       for (const hook of this.approvalHooks.get(result.entityType) ?? []) {
         try {
@@ -193,6 +195,7 @@ export class WorkflowService {
       id: result.id,
       status: result.status,
       currentStep: result.currentStep,
+      ...(ledgerResult ? { ledger: ledgerResult } : {}),
     };
   }
 
