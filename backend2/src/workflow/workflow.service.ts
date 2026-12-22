@@ -128,6 +128,11 @@ export class WorkflowService {
       if (inst.status !== "pending") {
         throw new ConflictException(`Instance deja ${inst.status}.`);
       }
+      // Bug #109 : refuser AVANT d'enregistrer la decision si l'ecriture en attente ne peut pas
+      // etre comptabilisee (sans devise) ; sinon l'instance passerait approved sans ecriture.
+      if (decision === "approved" && inst.entityType && inst.entityId) {
+        await this.ledger.assertPendingPostable(inst.entityType, String(inst.entityId), orgId);
+      }
 
       const [wf] = await tx
         .select()

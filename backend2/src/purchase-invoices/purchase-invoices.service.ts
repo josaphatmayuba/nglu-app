@@ -307,6 +307,8 @@ export class PurchaseInvoicesService {
     if (ledgerLines.length >= 2) {
       await this.ledger.post(
         {
+          // Bug #109 : date de la facture (sinon une facture approuvee plus tard est datee du jour d'approbation).
+          date: new Date(input.date),
           reference: `PURCH-${invoiceId}`,
           particulars: `Purchase invoice ${invoiceId}`,
           sourceModule: "purchase",

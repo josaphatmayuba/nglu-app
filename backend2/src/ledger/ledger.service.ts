@@ -995,6 +995,27 @@ export class LedgerService {
    * Comptabilise une ecriture en attente apres approbation (rejoue le payload avec
    * skipApprovalGate). Appele par les modules a l'approbation finale. Idempotent.
    */
+  /** Bug #109 : leve une erreur si l'ecriture en attente de cette entite n'a pas de devise. */
+  async assertPendingPostable(sourceModule: string, relatedId: string, orgId: number) {
+    const [pending] = await this.db
+      .select({ payload: ledgerPendingEntries.payload })
+      .from(ledgerPendingEntries)
+      .where(
+        and(
+          eq(ledgerPendingEntries.organizationId, orgId),
+          eq(ledgerPendingEntries.sourceModule, sourceModule),
+          eq(ledgerPendingEntries.relatedId, relatedId),
+          eq(ledgerPendingEntries.status, "pending"),
+        ),
+      )
+      .limit(1);
+    if (pending && (pending.payload as PostEntryInput)?.currencyId == null) {
+      throw new BadRequestException(
+        `Ecriture en attente ${sourceModule} ${relatedId} sans devise : corrigez-la avant de l'approuver.`,
+      );
+    }
+  }
+
   async approveAndPost(sourceModule: string, relatedId: string, orgId: number, userId?: number) {
     const [pending] = await this.db
       .select()
@@ -1011,6 +1032,13 @@ export class LedgerService {
     if (!pending) return { posted: false, reason: "aucune ecriture en attente" };
 
     const payload = pending.payload as PostEntryInput;
+    // Bug #109 : une ecriture en attente sans devise serait postee avec currency_id NULL
+    // (montant illisible en caisse). On refuse plutot que de comptabiliser un montant sans devise.
+    if (payload.currencyId == null) {
+      throw new BadRequestException(
+        `Ecriture en attente ${sourceModule} ${relatedId} sans devise : corrigez-la avant de l'approuver.`,
+      );
+    }
     const res = await this.post({ ...payload, skipApprovalGate: true }, orgId, userId);
     await this.db
       .update(ledgerPendingEntries)
