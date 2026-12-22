@@ -83,7 +83,10 @@ export class PendingApprovalsService {
     };
 
     // Devises + comptes (lignes d'ecriture).
-    const payloads = insts.map((i) => payloadOf(pendingByKey.get(`${i.entityType}|${i.entityId}`)));
+    // Statut de l ecriture preparee : seule une ecriture "pending" sera comptabilisee a l approbation.
+    // Une ecriture annulee (ex. reprise) ne doit pas etre presentee comme prete (BUGS #108).
+    const entryStatuses = insts.map((i) => pendingByKey.get(`${i.entityType}|${i.entityId}`)?.status ?? null);
+    const payloads = insts.map((i, k) => (entryStatuses[k] === "pending" ? payloadOf(pendingByKey.get(`${i.entityType}|${i.entityId}`)) : null));
     const currencyIds = new Set<number>();
     const accountIds = new Set<number>();
     for (const pl of payloads) {
@@ -292,6 +295,7 @@ export class PendingApprovalsService {
         maintenance,
         purchase,
         hasEntry: !!pl,
+        entryStatus: entryStatuses[idx],
         lines,
         history: approvals
           .filter((a) => Number(a.instanceId) === Number(inst.id))

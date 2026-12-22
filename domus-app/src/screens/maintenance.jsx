@@ -18,6 +18,7 @@ import {
   Search,
   Table2,
   Trash2,
+  Download,
   User,
   Wrench,
 } from "lucide-react";
@@ -1412,7 +1413,10 @@ function CostModal({ ticket, mode, currencyOptions, defaultCurrencyId, defaultCu
                             <b>{moneyExact(payment.amount, sym)}</b>
                             <span className="mcost-payment-btns">
                               {payment.hasReceipt && (
+                                <>
                                 <button type="button" className="btn" onClick={() => api.maintenanceCostPaymentReceiptUrl(payment.id).catch((err) => setPayError(err.message || String(err)))}>{t("Reçu")}</button>
+                                <button type="button" className="btn" aria-label={t("Télécharger")} title={t("Télécharger")} onClick={() => api.maintenanceCostPaymentReceiptDownload(payment.id).catch((err) => setPayError(err.message || String(err)))}><Download size={14} /></button>
+                              </>
                               )}
                               {mode !== "view" && (
                                 <button type="button" className="btn" aria-label={t("Supprimer le versement")} onClick={() => removePayment(payment, cost)}><Trash2 size={14} /></button>
@@ -1646,7 +1650,10 @@ function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayme
         <div className="mcost-head">
           <span className={`mcost-badge mcost-${status}`}>{t(PAY_STATUS_LABEL[status] || status)}</span>
           {cost.hasReceipt && (
+            <span className="mcost-payment-btns">
             <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostReceiptUrl(cost.id))}>{t("Voir le reçu")}</button>
+            <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostReceiptDownload(cost.id))}><Download size={14} /> {t("Télécharger")}</button>
+          </span>
           )}
         </div>
         <div className="mcost-detail-grid">
@@ -1667,7 +1674,10 @@ function CostDetailModal({ cost, sym, mode, currencyOptions, onClose, onAddPayme
               <span>{compactDate(payment.paidDate)} - {costMethodLabel(payment.paymentMethod)}</span>
               <b>{moneyExact(payment.amount, sym)}</b>
               {payment.hasReceipt && (
-                <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostPaymentReceiptUrl(payment.id))}>{t("Reçu")}</button>
+                <span className="mcost-payment-btns">
+                  <button type="button" className="btn" onClick={() => run(() => api.maintenanceCostPaymentReceiptUrl(payment.id))}>{t("Reçu")}</button>
+                  <button type="button" className="btn" aria-label={t("Télécharger")} title={t("Télécharger")} onClick={() => run(() => api.maintenanceCostPaymentReceiptDownload(payment.id))}><Download size={14} /></button>
+                </span>
               )}
             </div>
           ))}

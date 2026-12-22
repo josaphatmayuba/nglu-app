@@ -4557,6 +4557,13 @@ export class FarmosService {
       (i: any) => i.entityType === "farmos_expense" && i.entityId === String(expenseId),
     );
     if (!inst) throw new NotFoundException("Aucune instance d'approbation en attente pour cette dépense.");
+    // Sans type « FarmOS Expense » actif, l'approbation ne comptabiliserait rien (BUGS #107) :
+    // on refuse avant d'approuver plutôt que de laisser une dépense approuvée sans écriture.
+    if (!(await this.findTransactionType("FarmOS Expense", orgId))) {
+      throw new BadRequestException(
+        "Type de transaction « FarmOS Expense » absent ou inactif : activez-le dans Comptabilité → Types de transaction avant d'approuver.",
+      );
+    }
     const result = await this.workflow.approve((inst as any).id, comment, orgId, userId);
     if (result.status === "approved") {
       await this.postExpenseLedgerApproved(expenseId, orgId);

@@ -42,6 +42,19 @@ export const moneyExact = (amount, cur) => (amount == null ? "—" : `${fmtExact
 
 const btnStyle = { minHeight: 44, minWidth: 44 };
 const dateOnly = (d) => fmtDate(d);
+// Justificatif maintenance : ouvrir + télécharger (fetch authentifié, pas la clé brute du fichier).
+function ReceiptActions({ ids }) {
+  const [err, setErr] = React.useState("");
+  const go = (fn) => { setErr(""); fn(ids).catch((e) => setErr(e.message || String(e))); };
+  return (
+    <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <button type="button" className="btn btn-ghost" style={btnStyle} onClick={() => go(api.openMaintenanceReceipt)}>Ouvrir</button>
+      <button type="button" className="btn btn-ghost" style={btnStyle} onClick={() => go(api.downloadMaintenanceReceipt)}>Télécharger</button>
+      {err && <span className="tiny" style={{ color: "var(--rose-600)" }}>{err}</span>}
+    </span>
+  );
+}
+
 const row = (label, value) => value ? <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 13 }}><span className="muted" style={{ minWidth: 120 }}>{label}</span><span style={{ flex: 1, wordBreak: "break-word" }}>{value}</span></div> : null;
 
 export function ModalShell({ title, subtitle, onClose, children, actions }) {
@@ -125,7 +138,7 @@ export function EntryDetailModal({ entryId, onClose }) {
             {row("Créée le", dateOnly(e.createdAt))}
             {row("Motif", e.reason)}
             {e.exchangeRate && Number(e.exchangeRate) !== 1 ? row("Taux", e.exchangeRate) : null}
-            {src.receiptUrl ? row("Justificatif", <a href={src.receiptUrl} target="_blank" rel="noreferrer">Ouvrir le justificatif</a>) : null}
+            {src.receiptUrl ? row("Justificatif", <ReceiptActions ids={{ paymentId: src.paymentId, costId: src.costId }} />) : null}
             {data.reverses ? row("Contre-passe", <button type="button" className="link" style={btnStyle} onClick={() => setId(data.reverses.id)}>{data.reverses.reference || `#${data.reverses.id}`} — {data.reverses.particulars || ""}</button>) : null}
             {data.reversedBy ? row("Contre-passée par", <button type="button" className="link" style={btnStyle} onClick={() => setId(data.reversedBy.id)}>{data.reversedBy.reference || `#${data.reversedBy.id}`}</button>) : null}
           </div>
@@ -170,7 +183,7 @@ export function PendingDetailModal({ item, canMutate, busy, onApprove, onReject,
           {m && row("Ticket maintenance", `#${m.ticketId}${m.ticketTitle ? ` — ${m.ticketTitle}` : ""}`)}
           {m && row("Coût", `#${m.costId}${m.paymentId ? ` · versement mp:${m.paymentId}` : ""}${m.costDescription ? ` — ${m.costDescription}` : ""}`)}
           {item.purchase && row("Facture d'achat", `${item.purchase.memoNo || item.purchase.invoiceId}${item.purchase.supplierMemoNo ? ` (fournisseur ${item.purchase.supplierMemoNo})` : ""}`)}
-          {item.receiptUrl ? row("Justificatif", <a href={item.receiptUrl} target="_blank" rel="noreferrer">Ouvrir le justificatif</a>) : row("Justificatif", "Aucun justificatif")}
+          {item.receiptUrl && m ? row("Justificatif", <ReceiptActions ids={{ paymentId: m.paymentId, costId: m.costId }} />) : row("Justificatif", "Aucun justificatif")}
         </div>
         <div><div className="tiny muted" style={{ marginBottom: 4 }}>Écriture prévue</div><LinesTable lines={item.lines} cur={item.currency} /></div>
         <div><div className="tiny muted" style={{ marginBottom: 4 }}>Historique d'approbation</div><ApprovalHistory history={item.history} /></div>

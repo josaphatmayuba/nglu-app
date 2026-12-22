@@ -1828,6 +1828,11 @@ function ExchangeModal({ accounts, currencies, exchanges, busy, error, onSave, o
    serveur, jamais additionnés entre devises, jamais convertis ni arrondis). */
 const TREASURY_MODULES = [["domus", "Domus"], ["batipro", "BâtiPro"], ["farmos", "FarmOS"], ["hr", "RH"], ["kodatill", "KodaTill"]];
 const MODULE_LABEL = Object.fromEntries(TREASURY_MODULES);
+// Sous-caisse d'activite = affectee a une activite, ou nommee « Caisse <activite> ».
+// Les autres caisses (Caisse principale historique, caisse d'un intervenant, caisse chantier) ne sont pas des sous-caisses.
+const foldName = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const ACTIVITY_CASH_NAMES = new Set(TREASURY_MODULES.map(([, l]) => foldName(`Caisse ${l}`)));
+const isActivityCash = (a) => (a.routes || []).length > 0 || ACTIVITY_CASH_NAMES.has(foldName(a.name));
 // Message lisible depuis « API 400 Bad Request - {"message":...} ».
 function apiMsg(err) {
   const raw = String((err && err.message) || err || "");
@@ -1911,7 +1916,8 @@ function Tresorerie({ canMutate }) {
   const needle = q.trim().toLowerCase();
   const match = (a) => !needle || a.name.toLowerCase().includes(needle) || (a.routes || []).some((r) => (MODULE_LABEL[r] || r).toLowerCase().includes(needle));
   const central = list.filter((a) => a.kind === "cash_central" && match(a));
-  const subs = list.filter((a) => a.kind === "cash_sub" && match(a));
+  const subs = list.filter((a) => a.kind === "cash_sub" && isActivityCash(a) && match(a));
+  const others = list.filter((a) => a.kind === "cash_sub" && !isActivityCash(a) && match(a));
   const banks = list.filter((a) => (a.kind === "bank" || a.kind === "mobile_money") && match(a));
   const subCash = list.filter((a) => a.kind === "cash_sub");
   const moveCur = (m) => m.currencyCode || m.currencySymbol || "";
@@ -1953,6 +1959,7 @@ function Tresorerie({ canMutate }) {
           <>
             <TreasuryBlock onOpen={setOpenAcct} title="Caisse centrale" hint="Cash — caisse par défaut de toutes les activités" accts={central} empty="Aucune caisse centrale." />
             <TreasuryBlock onOpen={setOpenAcct} title="Sous-caisses" hint="Espèces par activité" accts={subs} empty="Aucune sous-caisse. Utilisez « Nouvelle sous-caisse »." showRoutes />
+            {others.length > 0 && <TreasuryBlock onOpen={setOpenAcct} title="Autres caisses" hint="Historique, intervenants, chantiers — non affectées à une activité" accts={others} />}
             <TreasuryBlock onOpen={setOpenAcct} title="Banque & Mobile Money" accts={banks} empty="Aucun compte bancaire ou mobile money." />
             <div className="card pad" style={{ marginBottom: 16 }}>
               <div className="section-head"><h3 className="font-display">Affectation des activités</h3><span className="tiny">Caisse qui reçoit les espèces de chaque activité</span></div>

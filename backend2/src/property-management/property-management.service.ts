@@ -184,8 +184,95 @@ export class PropertyManagementService implements OnModuleInit {
   onModuleInit() {
     // Depense soumise a approbation : le SMS proprietaire part apres l'approbation finale.
     this.workflow.registerApprovalHook?.("property_expense", async (entityId, orgId) => {
+      await this.ensureApprovedExpenseEntry("property_expense", entityId, orgId);
       await this.ownerNotifications.notifyExpenseRecorded(Number(entityId), orgId);
     });
+    this.workflow.registerApprovalHook?.("maintenance", async (entityId, orgId) => {
+      await this.ensureApprovedExpenseEntry("maintenance", entityId, orgId);
+    });
+  }
+
+  /**
+   * Une depense approuvee doit avoir son ecriture (BUGS #108) : si l'ecriture en attente a ete
+   * annulee (ex. reprise) ou n'a jamais existe, on la reconstruit depuis la depense et on la poste.
+   * No-op si une ecriture posted non contre-passee existe deja, ou si la depense est payee par un fonds
+   * (le mouvement du fonds porte deja la comptabilisation).
+   */
+  async ensureApprovedExpenseEntry(entityType: "maintenance" | "property_expense", entityId: string, orgId: number) {
+    const [live] = await this.db
+      .select({ id: journalEntries.id })
+      .from(journalEntries)
+      .where(and(
+        eq(journalEntries.organizationId, orgId),
+        eq(journalEntries.sourceModule, entityType),
+        eq(journalEntries.relatedId, entityId),
+        eq(journalEntries.status, "posted"),
+        isNull(journalEntries.reversalOfId),
+      ))
+      .limit(1);
+    if (live) return { posted: false, reason: "ecriture deja presente", journalEntryId: Number(live.id) };
+
+    let amount: string, currencyId: number | null, date: string | null, method: string | null;
+    let debitName: string, projectId: number | null, particulars: string, reference: string;
+    if (entityType === "maintenance") {
+      const payId = entityId.startsWith("mp:") ? Number(entityId.slice(3)) : null;
+      const [pay] = payId
+        ? await this.db.select().from(realEstateMaintenanceCostPayments)
+            .where(and(eq(realEstateMaintenanceCostPayments.id, payId), eq(realEstateMaintenanceCostPayments.organizationId, orgId))).limit(1)
+        : [undefined];
+      if (payId && (!pay || pay.sourceFundId)) return { posted: false, reason: pay ? "paye par un fonds" : "versement introuvable" };
+      const costId = pay ? Number(pay.costId) : Number(entityId);
+      const [cost] = await this.db.select().from(realEstateMaintenanceCosts)
+        .where(and(eq(realEstateMaintenanceCosts.id, costId), eq(realEstateMaintenanceCosts.organizationId, orgId))).limit(1);
+      if (!cost || (!pay && cost.fundId)) return { posted: false, reason: cost ? "paye par un fonds" : "cout introuvable" };
+      amount = String(pay ? pay.amount : cost.amount);
+      currencyId = (pay?.currencyId ?? cost.currencyId) != null ? Number(pay?.currencyId ?? cost.currencyId) : null;
+      date = (pay?.paidDate ?? cost.paymentDate ?? null) as any;
+      method = pay?.paymentMethod ?? cost.paymentMethod ?? null;
+      debitName = "Maintenance";
+      projectId = cost.projectId != null ? Number(cost.projectId) : null;
+      particulars = `Maintenance : ${cost.description}${cost.vendorName ? ` — ${cost.vendorName}` : ""}`;
+      reference = pay ? `MAINT-${cost.id}-P${pay.id}` : `MAINT-${cost.id}`;
+    } else {
+      const [exp] = await this.db.select().from(realEstatePropertyExpenses)
+        .where(and(eq(realEstatePropertyExpenses.id, Number(entityId)), eq(realEstatePropertyExpenses.organizationId, orgId))).limit(1);
+      if (!exp || exp.fundId) return { posted: false, reason: exp ? "paye par un fonds" : "depense introuvable" };
+      amount = String(exp.amount);
+      currencyId = exp.currencyId != null ? Number(exp.currencyId) : null;
+      date = (exp.expenseDate ?? null) as any;
+      method = exp.paymentMethod ?? null;
+      debitName = PropertyManagementService.PROPERTY_EXPENSE_CATEGORY_ACCOUNT[exp.category as string] ?? "Frais de bureau et divers";
+      projectId = exp.projectId != null ? Number(exp.projectId) : null;
+      particulars = `${exp.description}${exp.vendorName ? ` — ${exp.vendorName}` : ""}`;
+      reference = `PROPEXP-${exp.id}`;
+    }
+    if (!currencyId) return { posted: false, reason: "devise inconnue" };
+    const creditId = await this.resolveRoutedTreasuryAccount(orgId, this.treasuryMethodOrCash(method ?? undefined));
+    const debitId = await this.getOrCreateExpenseSubAccount(debitName, orgId);
+    const posted = await this.ledger.post(
+      {
+        date: date ? new Date(date) : undefined,
+        reference,
+        particulars: particulars.slice(0, 250),
+        sourceModule: entityType,
+        relatedId: entityId,
+        currencyId,
+        idempotencyKey: `${entityType}-approved:${entityId}`,
+        skipApprovalGate: true,
+        lines: [
+          { accountId: debitId, side: "DEBIT", amount: Number(amount), description: entityType === "maintenance" ? "Maintenance expense" : "Property expense", projectId: projectId ?? undefined },
+          { accountId: creditId, side: "CREDIT", amount: Number(amount), description: this.treasuryLabel(method ?? undefined) },
+        ],
+      },
+      orgId,
+    );
+    const journalEntryId = posted?.id ? Number(posted.id) : null;
+    if (journalEntryId && entityType === "property_expense") {
+      await this.db.update(realEstatePropertyExpenses)
+        .set({ journalEntryId, updatedAt: sql`CURRENT_TIMESTAMP` })
+        .where(and(eq(realEstatePropertyExpenses.id, Number(entityId)), eq(realEstatePropertyExpenses.organizationId, orgId)));
+    }
+    return { posted: !!journalEntryId, journalEntryId };
   }
 
   constructor(

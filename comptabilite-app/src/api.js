@@ -44,7 +44,48 @@ function withQuery(path, params = {}) {
   return suffix ? `${path}${path.includes("?") ? "&" : "?"}${suffix}` : path;
 }
 
+// Justificatif d'un coût de maintenance (JWT en en-tête, jamais dans l'URL) :
+// reçu du versement d'abord, sinon reçu du coût (même repli que le backend).
+async function maintenanceReceiptBlob({ paymentId, costId }) {
+  const paths = [];
+  if (paymentId) paths.push(`/property-management/maintenance/costs/payments/${paymentId}/receipt-file`);
+  if (costId) paths.push(`/property-management/maintenance/costs/${costId}/receipt-file`);
+  let lastError = new Error("Aucun justificatif");
+  for (const path of paths) {
+    const res = await fetch(`${API_ROOT}${path}`, { headers: authHeaders() });
+    if (res.ok) return res.blob();
+    lastError = new Error(res.status === 404 ? "Justificatif introuvable" : `API ${res.status}`);
+  }
+  throw lastError;
+}
+
+const RECEIPT_EXT = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" };
+
 export const api = {
+  // Ouvre le justificatif dans un nouvel onglet (fenêtre ouverte avant l'await).
+  openMaintenanceReceipt: async (ids) => {
+    const win = window.open("", "_blank");
+    try {
+      const blob = await maintenanceReceiptBlob(ids);
+      if (win) win.location = URL.createObjectURL(blob);
+    } catch (err) {
+      if (win) win.close();
+      throw err;
+    }
+  },
+  downloadMaintenanceReceipt: async (ids) => {
+    const blob = await maintenanceReceiptBlob(ids);
+    const ext = RECEIPT_EXT[(blob.type || "").split(";")[0]] || "";
+    const name = `justificatif-${ids.paymentId ? `versement-${ids.paymentId}` : `cout-${ids.costId}`}${ext ? `.${ext}` : ""}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
   setting: () => jsonFetch("/setting"),
   currencies: () => jsonFetch("/currency?query=all"),
   transactions: () => jsonFetch("/transaction?status=true&page=1&limit=100"),
