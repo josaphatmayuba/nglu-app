@@ -3743,7 +3743,10 @@ function dateInputValue(v) {
 }
 function formatDate(v) {
   if (!v) return "—";
-  try { return new Date(v).toLocaleDateString("fr-CA"); } catch { return String(v).slice(0, 10); }
+  // Date seule (« 2026-12-25 ») ou minuit UTC : afficher le jour saisi, sans décalage de fuseau.
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(s)) return s.slice(0, 10);
+  try { return new Date(v).toLocaleDateString("fr-CA"); } catch { return s.slice(0, 10); }
 }
 
 function SitePhotos({ projects, tasks, canMutate, fixedProjectId }) {

@@ -5602,7 +5602,8 @@ ${doc.notes ? `<div class="notes">Note : ${esc(doc.notes)}</div>` : ""}
     await this.getSitePhoto(id, orgId);
     const patch: Partial<typeof batiproSitePhotos.$inferInsert> = {};
     if (input.caption !== undefined) patch.caption = input.caption || null;
-    if (input.taken_at !== undefined) patch.takenAt = new Date(input.taken_at);
+    // Date seule = midi UTC, pour que le jour reste le même dans tous les fuseaux.
+    if (input.taken_at !== undefined) patch.takenAt = new Date(/^\d{4}-\d{2}-\d{2}$/.test(input.taken_at) ? `${input.taken_at}T12:00:00Z` : input.taken_at);
     if (input.task_id !== undefined) patch.taskId = input.task_id ?? null;
     if (Object.keys(patch).length) await this.db.update(batiproSitePhotos).set(patch).where(eq(batiproSitePhotos.id, id));
     await this.publish("updateSitePhoto", ["photos"], "updated", id, orgId);
