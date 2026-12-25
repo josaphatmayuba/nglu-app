@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **BâtiPro : zoom sur les photos de chantier (v3.301.10).** Un clic sur la photo ouvre une visionneuse plein écran : zoom par boutons +/−, molette, double-clic ou pincement (mobile), déplacement au glisser, touche Échap pour fermer.
 - **Domus : le rattrapage d écritures ne double plus les sorties de caisse (v3.301.9, BUGS #111).** Une maintenance ou une dépense approuvée ne crée plus d écriture de caisse si le coût, le versement ou la dépense a été supprimé, si le coût est payé par le syndic ou sur la part gardée du propriétaire, ou si la dépense a déjà été réglée par un fonds. [Unreleased]
 - **Sécurité backend : mysql2 3.24.5 → 3.27.0 (v3.301.8, BUGS #110).** Le pipeline dev était bloqué par l audit npm (GHSA-f763-mv98-7rv9, injection SQL en mode `NO_BACKSLASH_ESCAPES`). Mise à jour du lockfile seulement, plage `^3.11.5` inchangée.
 - **Domus : une maintenance ou une dépense approuvée a toujours son écriture comptable (v3.301.7, BUGS #108).** À l approbation finale, si l écriture en attente a été annulée ou n existe pas, elle est reconstruite depuis le versement, le coût ou la dépense (charge Maintenance ou compte de la catégorie, caisse routée), sans doublon (clé `<type>-approved:<id>`). Les dépenses payées par un fonds restent comptabilisées par le mouvement du fonds.

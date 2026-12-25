@@ -3902,6 +3902,79 @@ function PhotoUploadModal({ projectId, tasks, onClose, onSaved }) {
   );
 }
 
+// Visionneuse plein écran : zoom molette / boutons / double-clic / pincement, déplacement au glisser.
+function PhotoZoomViewer({ src, alt, onClose }) {
+  const [scale, setScale] = React.useState(1);
+  const [pos, setPos] = React.useState({ x: 0, y: 0 });
+  const pointers = React.useRef(new Map());
+  const pinch = React.useRef(null);
+  const drag = React.useRef(null);
+  const clamp = (s) => Math.min(8, Math.max(1, s));
+  const applyScale = (s) => { const n = clamp(s); setScale(n); if (n === 1) setPos({ x: 0, y: 0 }); };
+
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "+" || e.key === "=") setScale((s) => clamp(s * 1.25));
+      else if (e.key === "-") setScale((s) => { const n = clamp(s / 1.25); if (n === 1) setPos({ x: 0, y: 0 }); return n; });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const onWheel = (e) => { e.preventDefault(); applyScale(scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); };
+  const onPointerDown = (e) => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale };
+      drag.current = null;
+    } else {
+      drag.current = { x: e.clientX - pos.x, y: e.clientY - pos.y };
+    }
+  };
+  const onPointerMove = (e) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch.current && pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      applyScale(pinch.current.scale * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.current.dist));
+    } else if (drag.current && scale > 1) {
+      setPos({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+    }
+  };
+  const onPointerUp = (e) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size < 2) pinch.current = null;
+    if (pointers.current.size === 0) drag.current = null;
+  };
+
+  const btn = { background: "rgba(255,255,255,.15)", color: "#fff", border: "1px solid rgba(255,255,255,.3)", borderRadius: 10, minWidth: 44, height: 44, fontSize: 18, cursor: "pointer" };
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Photo en plein écran" style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(0,0,0,.92)", display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center", padding: 10 }}>
+        <button type="button" style={btn} aria-label="Dézoomer" onClick={() => applyScale(scale / 1.25)}>−</button>
+        <span style={{ color: "#fff", minWidth: 56, textAlign: "center", fontSize: 14 }}>{Math.round(scale * 100)} %</span>
+        <button type="button" style={btn} aria-label="Zoomer" onClick={() => applyScale(scale * 1.25)}>+</button>
+        <button type="button" style={{ ...btn, fontSize: 14, padding: "0 10px" }} onClick={() => applyScale(1)}>Ajuster</button>
+        <button type="button" style={btn} aria-label="Fermer" onClick={onClose}><Icon name="x" /></button>
+      </div>
+      <div
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onDoubleClick={() => applyScale(scale > 1 ? 1 : 2.5)}
+        style={{ flex: 1, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", touchAction: "none", cursor: scale > 1 ? "grab" : "zoom-in" }}
+      >
+        <img src={src} alt={alt} draggable={false} style={{ maxWidth: "100%", maxHeight: "100%", transform: `translate(${pos.x}px, ${pos.y}px) scale(${scale})`, transition: pointers.current.size ? "none" : "transform .12s ease-out", userSelect: "none" }} />
+      </div>
+    </div>
+  );
+}
+
 function PhotoLightbox({ photo, tasks, canMutate, onClose, removePhoto }) {
   const [src, setSrc] = React.useState(null);
   const [editing, setEditing] = React.useState(false);
@@ -3911,6 +3984,7 @@ function PhotoLightbox({ photo, tasks, canMutate, onClose, removePhoto }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const [current, setCurrent] = React.useState(photo);
+  const [zoomOpen, setZoomOpen] = React.useState(false);
 
   React.useEffect(() => {
     let revoke;
@@ -3937,8 +4011,14 @@ function PhotoLightbox({ photo, tasks, canMutate, onClose, removePhoto }) {
           <button type="button" className="icon-btn" onClick={onClose}><Icon name="x" /></button>
         </div>
         <div style={{ display: "flex", justifyContent: "center", background: "var(--ink-50)", borderRadius: 12, minHeight: 220 }}>
-          {src ? <img src={src} alt={current.caption || "Photo de chantier"} style={{ maxWidth: "100%", maxHeight: "60vh", borderRadius: 12 }} /> : <p className="muted" style={{ alignSelf: "center" }}>Chargement…</p>}
+          {src ? (
+            <button type="button" onClick={() => setZoomOpen(true)} title="Agrandir / zoomer" aria-label="Agrandir la photo" style={{ position: "relative", padding: 0, border: 0, background: "none", cursor: "zoom-in" }}>
+              <img src={src} alt={current.caption || "Photo de chantier"} style={{ display: "block", maxWidth: "100%", maxHeight: "60vh", borderRadius: 12 }} />
+              <span style={{ position: "absolute", right: 8, bottom: 8, background: "rgba(0,0,0,.6)", color: "#fff", borderRadius: 8, padding: "4px 8px", fontSize: 12 }}>🔍 Zoomer</span>
+            </button>
+          ) : <p className="muted" style={{ alignSelf: "center" }}>Chargement…</p>}
         </div>
+        {zoomOpen && src && <PhotoZoomViewer src={src} alt={current.caption || "Photo de chantier"} onClose={() => setZoomOpen(false)} />}
 
         {editing ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
