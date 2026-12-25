@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **CI : audits npm débloqués (v3.301.11, BUGS #112).** `npm audit fix` sans `--force`, lockfiles seulement : batipro-app (vite, semver), whatsapp-service (axios), backend2 (mailparser → html-to-text, htmlparser2, domutils).
 - **BâtiPro : zoom sur les photos de chantier (v3.301.10).** Un clic sur la photo ouvre une visionneuse plein écran : zoom par boutons +/−, molette, double-clic ou pincement (mobile), déplacement au glisser, touche Échap pour fermer.
 - **Domus : le rattrapage d écritures ne double plus les sorties de caisse (v3.301.9, BUGS #111).** Une maintenance ou une dépense approuvée ne crée plus d écriture de caisse si le coût, le versement ou la dépense a été supprimé, si le coût est payé par le syndic ou sur la part gardée du propriétaire, ou si la dépense a déjà été réglée par un fonds. [Unreleased]
 - **Sécurité backend : mysql2 3.24.5 → 3.27.0 (v3.301.8, BUGS #110).** Le pipeline dev était bloqué par l audit npm (GHSA-f763-mv98-7rv9, injection SQL en mode `NO_BACKSLASH_ESCAPES`). Mise à jour du lockfile seulement, plage `^3.11.5` inchangée.
