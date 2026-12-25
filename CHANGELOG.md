@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **BâtiPro : bouton « Facture » sur les bons de commande (v3.301.13, BUGS #114).** La photo de facture jointe au BC est visible depuis sa ligne.
 - **BâtiPro : date des photos sans décalage d un jour (v3.301.12, BUGS #113).** Date seule enregistrée à midi UTC ; affichage du jour saisi.
 - **CI : audits npm débloqués (v3.301.11, BUGS #112).** `npm audit fix` sans `--force`, lockfiles seulement : batipro-app (vite, semver), whatsapp-service (axios), backend2 (mailparser → html-to-text, htmlparser2, domutils).
 - **BâtiPro : zoom sur les photos de chantier (v3.301.10).** Un clic sur la photo ouvre une visionneuse plein écran : zoom par boutons +/−, molette, double-clic ou pincement (mobile), déplacement au glisser, touche Échap pour fermer.
