@@ -33,6 +33,7 @@ import {
   realEstateProperties,
   organizations,
   realEstatePropertyExpenses,
+  realEstateFundMovements,
   realEstatePropertyPhotos,
   realEstateReservations,
   realEstateCoupons,
@@ -220,11 +221,20 @@ export class PropertyManagementService implements OnModuleInit {
         ? await this.db.select().from(realEstateMaintenanceCostPayments)
             .where(and(eq(realEstateMaintenanceCostPayments.id, payId), eq(realEstateMaintenanceCostPayments.organizationId, orgId))).limit(1)
         : [undefined];
-      if (payId && (!pay || pay.sourceFundId)) return { posted: false, reason: pay ? "paye par un fonds" : "versement introuvable" };
+      if (payId && (!pay || Number(pay.isActive) !== 1)) return { posted: false, reason: "versement introuvable ou supprime" };
+      if (pay?.sourceFundId || pay?.sourceKind === "fund") return { posted: false, reason: "paye par un fonds" };
       const costId = pay ? Number(pay.costId) : Number(entityId);
       const [cost] = await this.db.select().from(realEstateMaintenanceCosts)
         .where(and(eq(realEstateMaintenanceCosts.id, costId), eq(realEstateMaintenanceCosts.organizationId, orgId))).limit(1);
-      if (!cost || (!pay && cost.fundId)) return { posted: false, reason: cost ? "paye par un fonds" : "cout introuvable" };
+      if (!cost || Number(cost.isActive) !== 1) return { posted: false, reason: "cout introuvable ou supprime" };
+      // Sans versement explicite « tresorerie », un cout paye par le syndic (fonds) ou sur la part
+      // gardee du proprietaire (owner_kept) ne sort pas de la caisse : pas de credit Cash.
+      if (!pay && (cost.fundId || cost.paidBy === "syndic" || cost.paidBy === "owner_kept")) {
+        return { posted: false, reason: "paye par un fonds ou la part gardee" };
+      }
+      if (pay && pay.sourceKind !== "treasury" && (cost.paidBy === "syndic" || cost.paidBy === "owner_kept")) {
+        return { posted: false, reason: "paye par un fonds ou la part gardee" };
+      }
       amount = String(pay ? pay.amount : cost.amount);
       currencyId = (pay?.currencyId ?? cost.currencyId) != null ? Number(pay?.currencyId ?? cost.currencyId) : null;
       date = (pay?.paidDate ?? cost.paymentDate ?? null) as any;
@@ -236,7 +246,17 @@ export class PropertyManagementService implements OnModuleInit {
     } else {
       const [exp] = await this.db.select().from(realEstatePropertyExpenses)
         .where(and(eq(realEstatePropertyExpenses.id, Number(entityId)), eq(realEstatePropertyExpenses.organizationId, orgId))).limit(1);
-      if (!exp || exp.fundId) return { posted: false, reason: exp ? "paye par un fonds" : "depense introuvable" };
+      if (!exp || Number(exp.isActive) !== 1) return { posted: false, reason: "depense introuvable ou supprimee" };
+      if (exp.fundId) return { posted: false, reason: "paye par un fonds" };
+      // Deja reglee par un mouvement de fonds (rattrapage sans fund_id sur la depense) : pas de 2e credit Cash.
+      const [fundMv] = await this.db.select({ id: realEstateFundMovements.id }).from(realEstateFundMovements)
+        .where(and(
+          eq(realEstateFundMovements.organizationId, orgId),
+          eq(realEstateFundMovements.sourceType, "property_expense"),
+          eq(realEstateFundMovements.sourceId, Number(exp.id)),
+          eq(realEstateFundMovements.status, "true"),
+        )).limit(1);
+      if (fundMv) return { posted: false, reason: "paye par un fonds" };
       amount = String(exp.amount);
       currencyId = exp.currencyId != null ? Number(exp.currencyId) : null;
       date = (exp.expenseDate ?? null) as any;
