@@ -10,6 +10,7 @@ import SimpleOverview from "./SimpleOverview.jsx";
 import StatementPage from "./statement-page.jsx";
 import { BatiproPhoneField } from "./components/PhoneField.jsx";
 import { isValidPhoneNumber } from "react-phone-number-input";
+import { AiAssistant } from "./aiAssistant.jsx";
 
 /* ────────────────────────────────────────────────────────────────────────
    Icônes (SVG inline, style lucide) — pas de dépendance externe.
@@ -164,7 +165,7 @@ function useIsMobile(breakpoint = 960) {
 function AppShell() {
   const token = useAuthToken();
   if (!token) return <LoginScreen />;
-  return <App />;
+  return <><App /><AiAssistant /></>;
 }
 
 function useCurrentUser() {

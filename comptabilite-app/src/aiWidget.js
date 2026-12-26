@@ -1,10 +1,10 @@
 /* ============================================================================
-   Assistant IA — module réutilisable avec mode déconnecté.
+   Assistant IA — module réutilisable (réponses statiques, ou config.respond asynchrone)
    Autonome : injecte son propre CSS, indépendant du framework CSS de l'app.
    mountAiWidget(config) crée le FAB + le panneau (chat + recommandations) et
    renvoie une fonction de démontage. Le même moteur sert dans toutes les apps —
-   seule la `config` métier change. Tant qu'un vrai LLM n'est pas branché,
-   config.disabled évite de produire des réponses métier inventées.
+   seule la `config` métier change. Le branchement d'un vrai LLM se fera dans
+   reply()/send() (remplacer la réponse simulée par un appel backend).
 ============================================================================ */
 const PREFIX = "aiw";
 
@@ -30,9 +30,6 @@ export function mountAiWidget(config = {}) {
   const RECO = config.reco || [];
   const PROMPTS = config.prompts || [];
   const REPLIES = config.replies || [];
-  const DISABLED = config.disabled === true;
-  const DISABLED_MESSAGE = config.disabledMessage ||
-    "Assistant IA non connecté au backend. Aucune recommandation automatique n'est disponible pour le moment.";
   const GREET = config.greeting ||
     `Bonjour 👋 Je suis ton assistant IA. Je peux analyser ${APP} et te proposer des pistes pour améliorer ton projet. Pose-moi une question, ou ouvre l’onglet Recommandations.`;
 
@@ -71,6 +68,9 @@ export function mountAiWidget(config = {}) {
 .${PREFIX}-input{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #e7ecf2;background:#fff;}
 .${PREFIX}-input input{flex:1;border:1px solid #d8e0ea;border-radius:12px;padding:10px 12px;font-size:13.5px;outline:none;}
 .${PREFIX}-input input:focus{border-color:var(--ai);box-shadow:0 0 0 3px ${hexA(ACCENT, 0.14)};}
+.${PREFIX}-mic{border:none;border-radius:12px;width:42px;cursor:pointer;background:#e2e8f0;display:flex;align-items:center;justify-content:center;margin-right:6px;}
+.${PREFIX}-mic.on{background:#ef4444;animation:${PREFIX}-pulse 1.2s infinite;}
+@keyframes ${PREFIX}-pulse{50%{opacity:.6}}
 .${PREFIX}-send{border:none;border-radius:12px;width:42px;cursor:pointer;background:linear-gradient(135deg,var(--ai),var(--ai2));display:flex;align-items:center;justify-content:center;}
 .${PREFIX}-foot{font-size:10.5px;color:#94a3b8;text-align:center;padding:6px 10px 10px;background:#fff;}
 .${PREFIX}-recolist{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;background:#f8fafc;}
@@ -81,6 +81,8 @@ export function mountAiWidget(config = {}) {
 .${PREFIX}-rc-tag{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ai);background:${hexA(ACCENT, 0.1)};padding:2px 7px;border-radius:999px;}
 .${PREFIX}-rc-x{font-size:12.5px;color:#475569;line-height:1.5;}
 .${PREFIX}-rc-act{margin-top:9px;display:flex;gap:7px;}
+.${PREFIX}-acts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px;align-self:flex-start;}
+.${PREFIX}-rc-btn:disabled{opacity:.45;cursor:default;}
 .${PREFIX}-rc-btn{font-size:12px;font-weight:600;border:none;border-radius:9px;padding:6px 11px;cursor:pointer;background:linear-gradient(135deg,var(--ai),var(--ai2));color:#fff;}
 .${PREFIX}-rc-btn.ghost{background:#fff;border:1px solid #d8e0ea;color:#475569;}
 .${PREFIX}-fab{-webkit-touch-callout:none;}
@@ -106,6 +108,8 @@ export function mountAiWidget(config = {}) {
   /* ---------- SVG ---------- */
   const SP = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18.5 9.4l-4.7 1.9L12 16l-1.8-4.7L5.5 9.4l4.7-1.8L12 3z"/><path d="M19 14.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"/></svg>';
   const XI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const MIC = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#334155" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>';
+  const SR = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
   const SEND = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>';
 
   /* ---------- DOM ---------- */
@@ -124,8 +128,8 @@ export function mountAiWidget(config = {}) {
       `<section class="${PREFIX}-pane is-on" data-pane="chat">` +
         `<div class="${PREFIX}-msgs" data-msgs></div>` +
         `<div class="${PREFIX}-chips" data-chips></div>` +
-        `<form class="${PREFIX}-input" data-form><input data-text placeholder="Pose ta question…" autocomplete="off"/><button class="${PREFIX}-send" type="submit">${SEND}</button></form>` +
-        `<div class="${PREFIX}-foot">${DISABLED ? "Assistant IA non connecté au backend" : "Réponses automatiques à valider avant usage"}</div>` +
+        `<form class="${PREFIX}-input" data-form><input data-text placeholder="Pose ta question…" autocomplete="off"/>${SR ? `<button class="${PREFIX}-mic" type="button" data-mic aria-label="Dicter la question">${MIC}</button>` : ""}<button class="${PREFIX}-send" type="submit" aria-label="Envoyer">${SEND}</button></form>` +
+        `<div class="${PREFIX}-foot">${esc(config.footer || "Maquette — réponses simulées · branchement LLM à venir")}</div>` +
       `</section>` +
       `<section class="${PREFIX}-pane" data-pane="reco"><div class="${PREFIX}-recolist" data-recolist></div></section>` +
     `</aside>`;
@@ -136,13 +140,22 @@ export function mountAiWidget(config = {}) {
   const input = root.querySelector("[data-text]");
   const rl = root.querySelector("[data-recolist]");
 
-  rl.innerHTML = RECO.map((r) =>
-    `<div class="${PREFIX}-rc"><div class="${PREFIX}-rc-h"><span class="${PREFIX}-rc-ic">${r.icon || "💡"}</span>` +
-    `<span class="${PREFIX}-rc-t">${esc(r.title)}</span>${r.tag ? `<span class="${PREFIX}-rc-tag">${esc(r.tag)}</span>` : ""}</div>` +
-    `<div class="${PREFIX}-rc-x">${esc(r.text)}</div>` +
-    `<div class="${PREFIX}-rc-act"><button class="${PREFIX}-rc-btn" data-ask="${esc(r.title)}">Demander à l’IA</button>` +
-    `<button class="${PREFIX}-rc-btn ghost" data-ignore>Ignorer</button></div></div>`
-  ).join("") || `<div style="color:#94a3b8;font-size:13px;text-align:center;padding:24px">Aucune recommandation pour le moment.</div>`;
+  function renderReco(list) {
+    rl.innerHTML = (list || []).map((r) =>
+      `<div class="${PREFIX}-rc"><div class="${PREFIX}-rc-h"><span class="${PREFIX}-rc-ic">${esc(r.icon || "💡")}</span>` +
+      `<span class="${PREFIX}-rc-t">${esc(r.title)}</span>${r.tag ? `<span class="${PREFIX}-rc-tag">${esc(r.tag)}</span>` : ""}</div>` +
+      `<div class="${PREFIX}-rc-x">${esc(r.text)}</div>` +
+      `<div class="${PREFIX}-rc-act"><button class="${PREFIX}-rc-btn" data-ask="${esc(r.title)}">Demander à l’IA</button>` +
+      `<button class="${PREFIX}-rc-btn ghost" data-ignore>Ignorer</button></div></div>`
+    ).join("") || `<div style="color:#94a3b8;font-size:13px;text-align:center;padding:24px">Aucune recommandation pour le moment.</div>`;
+    const n = (list || []).length;
+    root.querySelectorAll(`.${PREFIX}-pill`).forEach((p) => { p.textContent = String(n); p.style.display = n ? "" : "none"; });
+  }
+  renderReco(RECO);
+  // Recommandations réelles (lecture API) : remplacent les statiques une fois chargées.
+  if (typeof config.loadReco === "function") {
+    Promise.resolve().then(() => config.loadReco()).then((list) => { if (Array.isArray(list)) renderReco(list); }).catch(() => {});
+  }
 
   chips.innerHTML = PROMPTS.map((p) => `<button class="${PREFIX}-chip">${esc(p)}</button>`).join("");
 
@@ -155,24 +168,70 @@ export function mountAiWidget(config = {}) {
   }
   function add(text, who) { const d = document.createElement("div"); d.className = `${PREFIX}-msg ${who}`; d.textContent = text; msgs.appendChild(d); msgs.scrollTop = msgs.scrollHeight; return d; }
   function reply(q) {
-    if (DISABLED) return DISABLED_MESSAGE;
     const lc = (q || "").toLowerCase();
     const found = REPLIES.find((r) => (r.k || []).some((k) => lc.indexOf(k) !== -1));
     return found ? found.a
       : `Bonne question. D’après les données de ${APP}, voici ce que je te suggère :\n\n• je repère les écarts par rapport à tes objectifs,\n• je te propose 1 à 2 actions concrètes pour améliorer ton projet.\n\nOuvre l’onglet « Recommandations » pour les pistes prioritaires du moment.`;
   }
+  // Actions proposées (ex. « Confirmer l'envoi ») : une seule série active à la fois.
+  let pendingActs = null, pendingList = null;
+  function disarm() { if (pendingActs) { pendingActs.querySelectorAll("button").forEach((b) => { b.disabled = true; }); pendingActs = null; pendingList = null; } }
+  const YES = /^(oui|ouais|ok|okay|d accord|daccord|vas y|go|confirme|confirmer|je confirme|valide|envoie|enregistre|c est bon|parfait)\b/;
+  const NO = /^(non|annule|annuler|stop|laisse|pas maintenant|attends)\b/;
+  function plainLc(q) { return String(q || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim(); }
+  function addActions(actions) {
+    const bar = document.createElement("div"); bar.className = `${PREFIX}-acts`;
+    actions.forEach((a) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.className = `${PREFIX}-rc-btn${a.ghost ? " ghost" : ""}`; b.textContent = a.label;
+      b.addEventListener("click", () => runAction(a, bar));
+      bar.appendChild(b);
+    });
+    msgs.appendChild(bar); msgs.scrollTop = msgs.scrollHeight; pendingActs = bar; pendingList = actions;
+  }
+  function runAction(a, bar) {
+    if (bar !== pendingActs) return; // anti double-clic / action périmée
+    disarm(); add(a.label, "me");
+    const t = add("Traitement…", "bot typing");
+    Promise.resolve().then(() => {
+      // Action de navigation : { label, go: "/domus/..." } → ouvre l'écran (config.navigate sinon URL).
+      if (a.go) { if (typeof config.navigate === "function") config.navigate(a.go); else window.location.assign(a.go); return a.goText || "J’ouvre l’écran."; }
+      return typeof a.run === "function" ? a.run() : "Annulé : rien n’a été fait.";
+    })
+      .catch((e) => `L’action a échoué : ${e && e.message ? e.message : "erreur inconnue"}`)
+      .then((res) => { t.remove(); showAnswer(res); });
+  }
+  // Réponse = texte, ou { text, actions:[{ label, run, ghost }] }.
+  function showAnswer(res) {
+    const r = res && typeof res === "object" ? res : { text: String(res || "") };
+    typeOut(add("", "bot"), String(r.text || ""), () => { if (Array.isArray(r.actions) && r.actions.length) addActions(r.actions); });
+  }
   function send(q) {
     q = (q || input.value || "").trim(); if (!q) return;
-    add(q, "me"); input.value = "";
+    // « oui » / « non » tapés = clic sur Confirmer / Annuler de la dernière proposition.
+    if (pendingList && pendingActs) {
+      const lc = plainLc(q);
+      const yes = YES.test(lc) && lc.split(" ").length <= 4;
+      const no = NO.test(lc) && lc.split(" ").length <= 4;
+      if (yes || no) {
+        const act = yes ? pendingList.find((a) => !a.ghost) : pendingList.find((a) => a.ghost);
+        if (act) { input.value = ""; runAction(act, pendingActs); return; }
+      }
+    }
+    disarm(); add(q, "me"); input.value = "";
     const t = add("L’assistant réfléchit…", "bot typing");
-    setTimeout(() => { t.remove(); typeOut(add("", "bot"), reply(q)); }, 620);
+    // config.respond(q) : réponse asynchrone (lecture des API de l'app) ; sinon réponses statiques.
+    const answer = typeof config.respond === "function"
+      ? Promise.resolve().then(() => config.respond(q)).catch(() => "Je n’ai pas pu lire les données pour le moment. Vérifie ta connexion et réessaie.")
+      : new Promise((res) => setTimeout(() => res(reply(q)), 620));
+    answer.then((res) => { t.remove(); showAnswer(res); });
   }
-  function typeOut(node, text) {
+  function typeOut(node, text, done) {
     let i = 0; node.classList.remove("typing");
     (function tick() {
       node.textContent = text.slice(0, i); msgs.scrollTop = msgs.scrollHeight;
       if (i < text.length) { i += Math.max(2, Math.round(text.length / 90)); setTimeout(tick, 14); }
-      else node.textContent = text;
+      else { node.textContent = text; if (done) done(); }
     })();
   }
 
@@ -262,6 +321,26 @@ export function mountAiWidget(config = {}) {
   root.querySelector("[data-x]").addEventListener("click", close);
   root.querySelectorAll(`.${PREFIX}-tab`).forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
   root.querySelector("[data-form]").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  // Dictée vocale (reconnaissance du navigateur, gratuite ; bouton masqué si non supportée).
+  const micBtn = root.querySelector("[data-mic]");
+  let rec = null;
+  if (micBtn && SR) {
+    micBtn.addEventListener("click", () => {
+      if (rec) { rec.stop(); return; }
+      try {
+        rec = new SR(); rec.lang = config.lang || "fr-FR"; rec.interimResults = true; rec.maxAlternatives = 1;
+        micBtn.classList.add("on");
+        rec.onresult = (ev) => {
+          const r = ev.results[ev.results.length - 1];
+          input.value = Array.from(ev.results).map((x) => x[0].transcript).join(" ");
+          if (r.isFinal) { const q = input.value; rec.stop(); send(q); }
+        };
+        rec.onerror = () => { add("Je n’ai pas pu utiliser le micro. Vérifie l’autorisation du navigateur.", "bot"); };
+        rec.onend = () => { micBtn.classList.remove("on"); rec = null; };
+        rec.start();
+      } catch (e) { micBtn.classList.remove("on"); rec = null; }
+    });
+  }
   chips.addEventListener("click", (e) => { const c = e.target.closest(`.${PREFIX}-chip`); if (c) send(c.textContent); });
   rl.addEventListener("click", (e) => {
     const b = e.target.closest(`.${PREFIX}-rc-btn`); if (!b) return;
@@ -278,6 +357,7 @@ export function mountAiWidget(config = {}) {
 
   return function unmount() {
     document.removeEventListener("keydown", onKey);
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
     clearTimeout(tapT);
     window.removeEventListener("resize", onResize);
     window.removeEventListener("orientationchange", onResize);

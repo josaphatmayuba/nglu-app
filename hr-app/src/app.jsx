@@ -1133,6 +1133,8 @@ function App() {
   const myInitials = initials(me.name);
   const myRole = me.role || "Ressources humaines";
   const go = (id) => { setRoute(id); setMoreOpen(false); window.scrollTo(0, 0); };
+  // Assistant IA : navigation vers un écran (événement émis par aiAssistant.jsx).
+  React.useEffect(() => { const h = (e) => { if (ITEMS.some((n) => n.id === e.detail)) go(e.detail); }; window.addEventListener("aiw:navigate", h); return () => window.removeEventListener("aiw:navigate", h); }, []);
 
   async function save(kind, form) {
     setBusy(true); setError("");

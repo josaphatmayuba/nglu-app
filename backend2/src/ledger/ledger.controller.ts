@@ -31,6 +31,7 @@ import {
 import { EntryDetailService } from "./entry-detail.service";
 import { ExchangeService } from "./exchange.service";
 import { LedgerService } from "./ledger.service";
+import { ManualApprovalService } from "./manual-approval.service";
 import { TreasuryService } from "./treasury.service";
 
 @ApiTags("ledger")
@@ -42,6 +43,7 @@ export class LedgerController {
     private readonly exchange: ExchangeService,
     private readonly treasury: TreasuryService,
     private readonly entryDetail: EntryDetailService,
+    private readonly manualApproval: ManualApprovalService,
   ) {}
 
   @ApiOperation({ summary: "Comptabilise une ecriture en partie double" })
@@ -54,6 +56,18 @@ export class LedgerController {
     @CurrentUserId() userId: number,
   ) {
     return this.ledger.post(body, orgId, userId);
+  }
+
+  @ApiOperation({ summary: "Saisit une ecriture SOUMISE A APPROBATION (en attente, comptabilisee a l'approbation finale)" })
+  @ApiCreatedResponse({ description: "Ecriture en attente + instance d'approbation" })
+  @Permissions("create-transaction")
+  @Post("submit-for-approval")
+  submitForApproval(
+    @Body() body: CreateJournalEntryDto,
+    @CurrentOrg() orgId: number,
+    @CurrentUserId() userId: number,
+  ) {
+    return this.manualApproval.submit(body, orgId, userId);
   }
 
   @ApiOperation({ summary: "Comptabilise via regles parametrables (transaction_type_rules)" })
