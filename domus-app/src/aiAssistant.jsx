@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { mountAiWidget } from "./aiWidget.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
 import { api } from "./api.js";
-import { createDomusResponder } from "./aiDomusSkills.js";
+import { createDomusResponder, HELP } from "./aiDomusSkills.js";
 
 // Assistant Domus : sans LLM ni abonnement. Il passe UNIQUEMENT par les API Domus
 // existantes (session de l'utilisateur) ; toute écriture attend un clic « Confirmer » — voir aiDomusSkills.js.
@@ -27,7 +27,7 @@ const DOMUS_AI = {
   // Navigation (boutons « Ouvrir l’écran … ») : app.jsx écoute cet événement et appelle go(clé).
   navigate: (key) => window.dispatchEvent(new CustomEvent("aiw:navigate", { detail: key })),
   footer: "Tes données Domus via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
-  respond: (q) => responder.respond(q),
+  respond: withLlmFallback((q) => responder.respond(q), { app: "domus", catalog: HELP, rewrite: api.aiRewrite }),
   loadReco: () => responder.recommendations(),
 };
 

@@ -60,6 +60,7 @@ import { SignaturesModule } from "./signatures/signatures.module";
 import { VaccineRegistryModule } from "./vaccine-registry/vaccine-registry.module";
 import { UomModule } from "./uom/uom.module";
 import { UsersModule } from "./users/users.module";
+import { AiAssistModule } from "./ai-assist/ai-assist.module";
 
 @Module({
   imports: [
@@ -123,6 +124,7 @@ import { UsersModule } from "./users/users.module";
     TransactionTypesModule,
     UomModule,
     UsersModule,
+    AiAssistModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

@@ -2,8 +2,8 @@ import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import getStaffId from "./getStaffId.js";
-import { mountAiWidget } from "./aiWidget.js";
-import { createCrmResponder } from "./aiCrmSkills.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
+import { createCrmResponder, HELP } from "./aiCrmSkills.js";
 
 // Assistant CRM : sans LLM ni abonnement. Il passe UNIQUEMENT par le client axios
 // du CRM (token en mémoire via l'intercepteur de index.jsx, mêmes routes que les
@@ -74,7 +74,7 @@ const CRM_AI = {
   ],
   reco: [],
   footer: "Tes données NGOLU via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
-  respond: (q) => responder.respond(q),
+  respond: withLlmFallback((q) => responder.respond(q), { app: "crm", catalog: HELP, rewrite: async (b) => (await axios.post("ai-assist/rewrite", b)).data }),
   loadReco: () => responder.recommendations(),
 };
 

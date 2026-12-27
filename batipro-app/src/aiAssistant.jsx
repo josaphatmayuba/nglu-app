@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { mountAiWidget } from "./aiWidget.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
 import { api, clientDocumentUrl } from "./api.js";
-import { createBatiproResponder } from "./aiBatiproSkills.js";
+import { createBatiproResponder, HELP } from "./aiBatiproSkills.js";
 
 // Assistant BâtiPro : sans LLM ni abonnement. Il passe UNIQUEMENT par les API BâtiPro
 // existantes (session de l'utilisateur) ; toute écriture attend un clic « Confirmer » — voir aiBatiproSkills.js.
@@ -23,7 +23,7 @@ const BATIPRO_AI = {
   ],
   reco: [],
   footer: "Tes données BâtiPro via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
-  respond: (q) => responder.respond(q),
+  respond: withLlmFallback((q) => responder.respond(q), { app: "batipro", catalog: HELP, rewrite: api.aiRewrite }),
   loadReco: () => responder.recommendations(),
 };
 

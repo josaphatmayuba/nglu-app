@@ -257,6 +257,8 @@ async function fetchAuthenticatedBlob(path, onProgress, signal) {
 
 // ── Endpoints (alignés sur property-management.controller.ts) ──
 export const api = {
+  // Assistant IA : reformulation Groq d une phrase non comprise (aucune donnee metier envoyee).
+  aiRewrite: (body) => jsonFetch("/ai-assist/rewrite", { base: API_ROOT, method: "POST", body: JSON.stringify(body) }),
   // Ouvre un fichier protege par JWT dans un nouvel onglet via fetch+blob
   // (jamais de token dans l'URL). A appeler directement dans le handler de
   // clic (ouverture synchrone de la fenetre avant l'await interne).

@@ -62,6 +62,8 @@ async function maintenanceReceiptBlob({ paymentId, costId }) {
 const RECEIPT_EXT = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" };
 
 export const api = {
+  // Assistant IA : reformulation Groq d une phrase non comprise (aucune donnee metier envoyee).
+  aiRewrite: (body) => jsonFetch("/ai-assist/rewrite", { method: "POST", body: JSON.stringify(body) }),
   // Ouvre le justificatif dans un nouvel onglet (fenêtre ouverte avant l'await).
   openMaintenanceReceipt: async (ids) => {
     const win = window.open("", "_blank");

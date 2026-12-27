@@ -140,6 +140,8 @@ export const publicApi = {
 };
 
 export const api = {
+  // Assistant IA : reformulation Groq d une phrase non comprise (aucune donnee metier envoyee).
+  aiRewrite: (body) => jsonFetch("/ai-assist/rewrite", { base: API_ROOT, method: "POST", body: JSON.stringify(body) }),
   dashboard: () => jsonFetch("/dashboard"),
   projects: () => jsonFetch("/projects"),
   createProject: (b) => jsonFetch("/projects", { method: "POST", body: JSON.stringify(b || {}) }),
