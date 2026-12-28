@@ -136,6 +136,7 @@ export const api = {
   projectEntries: (id) => jsonFetch(`/projects/${id}/entries`),
   projectReport: (id) => jsonFetch(`/projects/${id}/report`),
   createLedgerEntry: (body) => jsonFetch("/ledger", { method: "POST", body: JSON.stringify(body) }),
+  submitLedgerForApproval: (body) => jsonFetch("/ledger/submit-for-approval", { method: "POST", body: JSON.stringify(body) }),
   reverseEntry: (id, reason) => jsonFetch(`/ledger/${id}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }),
 
   // ── Approbations (gate + workflow) ───────────────────────────────────

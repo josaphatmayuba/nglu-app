@@ -10,6 +10,7 @@ import SimpleOverview from "./SimpleOverview.jsx";
 import StatementPage from "./statement-page.jsx";
 import { BatiproPhoneField } from "./components/PhoneField.jsx";
 import { isValidPhoneNumber } from "react-phone-number-input";
+import { AiAssistant } from "./aiAssistant.jsx";
 
 /* ────────────────────────────────────────────────────────────────────────
    Icônes (SVG inline, style lucide) — pas de dépendance externe.
@@ -164,7 +165,7 @@ function useIsMobile(breakpoint = 960) {
 function AppShell() {
   const token = useAuthToken();
   if (!token) return <LoginScreen />;
-  return <App />;
+  return <><App /><AiAssistant /></>;
 }
 
 function useCurrentUser() {
@@ -2412,6 +2413,7 @@ function BonsCommande({ projects, canMutate, fixedProjectId, materials }) {
                   <td className="po-act">
                     <div className="po-actions">
                       <button type="button" className="link" onClick={() => openPreview(d.id)}><Icon name="eye" /> Aperçu</button>
+                      {d.attachedFileKey && <button type="button" className="link" onClick={() => setAttachModal({ id: d.id })}><Icon name="camera" /> Facture</button>}
                       {canConfirm ? <button type="button" className="link link-accent" disabled={busy === d.id} onClick={() => setConfirmModal(d)}>Confirmer</button> : canReceive ? <button type="button" className="link link-accent" disabled={busy === d.id} onClick={() => setReceiveModal(d)}>Réceptionner</button> : canPay ? <button type="button" className="link link-success" disabled={busy === d.id} onClick={() => pay(d)}>Régler</button> : null}
                       <button type="button" className="link po-more-toggle" aria-expanded={moreId === d.id} aria-label={`Plus d'actions pour ${d.number || d.id}`} onClick={() => setMoreId(moreId === d.id ? null : d.id)}>Plus ▾</button>
                       <div className={`po-more-menu${moreId === d.id ? " open" : ""}`}>

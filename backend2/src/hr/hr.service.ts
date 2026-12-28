@@ -1829,6 +1829,60 @@ ${payroll.notes ? `<div class="notes">Note : ${payroll.notes}</div>` : ""}
     };
   }
 
+  // Envoi par e-mail (SystemEmailService) d'un document RH deja approuve/signe a l'employe concerne.
+  // Memes filtres d'organisation que findDocument ; aucun envoi pour un brouillon ou un employe sans e-mail.
+  async sendDocumentByEmail(id: number, orgId: number) {
+    const doc = await this.findDocument(id, orgId) as Record<string, any>;
+    if (!["approved", "signed"].includes(String(doc.status || ""))) {
+      throw new BadRequestException("Le document doit etre approuve ou signe avant l'envoi.");
+    }
+    const { to, name } = await this.employeeMailTarget(Number(doc.userId), orgId);
+    const title = `${doc.documentType || "Document RH"}${doc.reference ? ` (${doc.reference})` : ""}`;
+    const result = await this.emails.send({
+      to,
+      type: "notification",
+      subject: title,
+      html: `<p>Bonjour ${this.escapeHtml(name)},</p><p>Veuillez trouver ci-dessous votre document : ${this.escapeHtml(title)}.</p><hr/>${String(doc.content || "")}`,
+      relatedType: "hr_document",
+      relatedId: id,
+      required: true,
+    });
+    return { sent: Boolean(result.sent), documentId: id, recipient: to };
+  }
+
+  // Envoi par e-mail du bulletin de paie (meme HTML que /hr/payrolls/:id/html) une fois valide ou paye.
+  async sendPayrollByEmail(id: number, orgId: number) {
+    const payroll = await this.findPayroll(id, orgId) as Record<string, any>;
+    if (!["validated", "paid"].includes(String(payroll.status || ""))) {
+      throw new BadRequestException("Le bulletin doit etre valide ou paye avant l'envoi.");
+    }
+    const { to, name } = await this.employeeMailTarget(Number(payroll.userId), orgId);
+    const html = await this.payrollPdfHtml(id, orgId);
+    const result = await this.emails.send({
+      to,
+      type: "notification",
+      subject: `Bulletin de paie ${payroll.period || ""}`.trim(),
+      html: `<p>Bonjour ${this.escapeHtml(name)},</p><p>Veuillez trouver ci-dessous votre bulletin de paie ${this.escapeHtml(String(payroll.period || ""))}.</p><hr/>${html}`,
+      relatedType: "hr_payroll",
+      relatedId: id,
+      required: true,
+    });
+    return { sent: Boolean(result.sent), payrollId: id, recipient: to };
+  }
+
+  private async employeeMailTarget(userId: number, orgId: number) {
+    const [u] = await this.db.select({ email: users.email, firstName: users.firstName, lastName: users.lastName })
+      .from(users).where(and(eq(users.id, userId), eq(users.organizationId, orgId))).limit(1);
+    if (!u) throw new NotFoundException("Employe introuvable.");
+    const to = String(u.email || "").trim();
+    if (!to) throw new BadRequestException("Cet employe n'a pas d'adresse e-mail.");
+    return { to, name: [u.firstName, u.lastName].filter(Boolean).join(" ") || "Employe" };
+  }
+
+  private escapeHtml(v: string) {
+    return v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
   async generateDocument(input: GenerateHrDocumentDto, orgId: number) {
     await this.assertUserInOrg(input.userId, orgId);
     const [userRow] = await this.db.select().from(users).where(and(eq(users.id, input.userId), eq(users.organizationId, orgId))).limit(1);

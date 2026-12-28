@@ -315,6 +315,12 @@ export default function App() {
   const publicReservationsKey = usePublicReservationsRoute();
   const [view, setView] = useState("dashboard");
   const [moreOpen, setMoreOpen] = useState(false);
+  // Assistant IA : les boutons « Ouvrir l’écran … » émettent aiw:navigate (clé d'écran).
+  useEffect(() => {
+    const h = (e) => { if (SCREENS[e.detail]) { setView(e.detail); setMoreOpen(false); window.scrollTo(0, 0); } };
+    window.addEventListener("aiw:navigate", h);
+    return () => window.removeEventListener("aiw:navigate", h);
+  }, []);
   const device = useDeviceMode();
   const realtimeOnline = useRealtimeStatus();
   const [lang, setLang] = useLang();

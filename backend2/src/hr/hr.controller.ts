@@ -261,6 +261,8 @@ export class HrPayrollController {
   @Get("generate") generate(@Query() q: Record<string, string>, @CurrentOrg() orgId: number) { return this.service.generatePayroll(q, orgId); }
   @Permissions(HR_CREATE)
   @Post("generate-month") generateMonth(@Body() body: Record<string, string>, @CurrentOrg() orgId: number) { return this.service.generateMonthPayrolls(body ?? {}, orgId); }
+  @Permissions(HR_UPDATE)
+  @Post(":id/send-email") sendEmail(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number) { return this.service.sendPayrollByEmail(id, orgId); }
   @Get(":id/html") async html(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number, @Req() req: Request, @Res() res: Response) {
     const payroll = await this.service.findPayroll(id, orgId);
     await this.access.assertOwnOrCan(req, (payroll as any).userId, HR_READ);
@@ -415,6 +417,8 @@ export class HrDocumentController {
   @Post() create(@Body() body: CreateHrDocumentDto, @CurrentOrg() orgId: number) { return this.service.createDocument(body, orgId); }
   @Permissions(HR_CREATE)
   @Post("generate") generate(@Body() body: GenerateHrDocumentDto, @CurrentOrg() orgId: number) { return this.service.generateDocument(body, orgId); }
+  @Permissions(HR_UPDATE)
+  @Post(":id/send-email") sendEmail(@Param("id", ParseIntPipe) id: number, @CurrentOrg() orgId: number) { return this.service.sendDocumentByEmail(id, orgId); }
   @Permissions(HR_UPDATE)
   @Post(":id/submit") submit(@Param("id", ParseIntPipe) id: number, @Body() body: PayrollApprovalDto, @Req() req: Request, @CurrentOrg() orgId: number) { return this.service.submitDocument(id, this.actorId(req) ?? body.approvedBy, orgId); }
   @Permissions(HR_APPROVE)

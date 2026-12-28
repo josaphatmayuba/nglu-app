@@ -1,32 +1,34 @@
 /* eslint-disable */
 import React from "react";
 import { mountAiWidget } from "./aiWidget.js";
+import { api } from "./api.js";
+import { createFarmosResponder } from "./aiFarmosSkills.js";
 
-// Config IA propre à FarmOS (élevage). Réponses simulées (maquette).
+// Assistant FarmOS : sans LLM ni abonnement. Il passe UNIQUEMENT par les API FarmOS
+// existantes (session de l'utilisateur) ; toute écriture attend un clic « Confirmer » — voir aiFarmosSkills.js.
+const responder = createFarmosResponder(api);
+
 const FARMOS_AI = {
   app: "FarmOS · NgoluApp",
   accent: "#16a34a",
   accent2: "#15803d",
   greeting:
-    "Bonjour 👋 Je suis l’assistant IA de FarmOS. Je surveille la santé du troupeau, la reproduction, l’alimentation et la production pour t’aider à améliorer tes résultats d’élevage. Pose ta question ou ouvre l’onglet Recommandations.",
+    "Bonjour 👋 Je suis l’assistant de FarmOS. Je lis tes données en direct : cheptel, santé, mises bas, stocks, ventes, dépenses, production. Je peux aussi enregistrer une pesée, un soin, une mortalité, une mise bas, des chaleurs, une distribution d’aliment, une production de lait ou d’œufs et la vente d’un animal, toujours après ta confirmation (réponds « oui » ou « non »). Tu peux me parler au micro. Écris « aide » pour des exemples.",
   prompts: [
-    "Quels animaux sont à surveiller ?",
-    "Optimise la ration alimentaire",
-    "Quand prévoir les vaccinations ?",
-    "Analyse ma production laitière",
+    "Combien d'animaux dans le cheptel ?",
+    "Quels animaux sont malades ou en traitement ?",
+    "Quelles mises bas sont prévues ?",
+    "Quel stock est bas ?",
+    "Ventes ce mois",
+    "Qu'est-ce qui est prévu cette semaine ?",
+    "Alertes du moment",
   ],
-  reco: [
-    { icon: "🐄", tag: "Reproduction", title: "Vaches en chaleur", text: "Des chaleurs sont détectées. Planifie l’insémination sous 12 h pour maximiser le taux de fécondation." },
-    { icon: "🌾", tag: "Alimentation", title: "Coût de ration élevé", text: "La ration dépasse l’optimum. Ajuste le ratio fourrage/concentré pour réduire le coût sans baisser la production." },
-    { icon: "💉", tag: "Prophylaxie", title: "Rappel vaccinal proche", text: "Un rappel vaccinal arrive à échéance. Commande les doses dès maintenant pour éviter une rupture." },
-    { icon: "📉", tag: "Production", title: "Production laitière en baisse", text: "La production baisse sur les dernières semaines. Vérifie l’abreuvement et le stress thermique." },
-  ],
-  replies: [
-    { k: ["chaleur", "reprod", "insémin", "animal", "animaux", "surveil", "santé"], a: "À surveiller en priorité : les vaches en chaleur (à inséminer sous 12 h) et tout animal avec baisse d’ingestion. Une détection précoce des chaleurs améliore le taux de fécondation et l’intervalle vêlage-vêlage." },
-    { k: ["ration", "aliment", "nourri", "fourrage", "concentr"], a: "Pour optimiser la ration : augmente la part de fourrage de qualité et réduis le concentré acheté quand c’est possible. Tu réduis le coût alimentaire sans perte de production." },
-    { k: ["vaccin", "prophylax", "traitement", "rappel", "soin"], a: "Consulte le calendrier : le prochain rappel vaccinal approche. Commande les doses à l’avance et vérifie le protocole antiparasitaire saisonnier." },
-    { k: ["lait", "production", "rendement", "laitière"], a: "Une baisse de production laitière vient souvent d’un abreuvement insuffisant, d’un stress thermique ou d’une transition alimentaire. Commence par vérifier l’accès à l’eau et la ventilation." },
-  ],
+  reco: [],
+  footer: "Tes données FarmOS via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
+  // Navigation : l'app écoute déjà « farmos:nav » (app.jsx) et change d'écran sans recharger.
+  navigate: (route) => window.dispatchEvent(new CustomEvent("farmos:nav", { detail: route })),
+  respond: (q) => responder.respond(q),
+  loadReco: () => responder.recommendations(),
 };
 
 export function AiAssistant({ config = FARMOS_AI }) {

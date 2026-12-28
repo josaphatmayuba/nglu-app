@@ -1,143 +1,56 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { api } from "./api.js";
 import { mountAiWidget } from "./aiWidget.js";
+import { createHrResponder } from "./aiHrSkills.js";
+import { defaultSymbol, symbolFor, money } from "./currency.js";
 
-const ACCENT = "#14b8a6";
-const ACCENT2 = "#0d9488";
+// Assistant RH : sans LLM ni abonnement. Il passe UNIQUEMENT par les API RH existantes
+// (session de l'utilisateur) ; toute écriture attend un clic « Confirmer » — voir aiHrSkills.js.
+// Devises : symboles lus depuis la base (/setting + /currency), jamais en dur.
+let currencyState = { list: [], fallback: "" };
+let currencyLoaded = null;
+function ensureCurrencies() {
+  if (!currencyLoaded) {
+    currencyLoaded = Promise.all([api.setting().catch(() => null), api.currencies().catch(() => null)]).then(([setting, cur]) => {
+      const list = cur?.getAllCurrency || (Array.isArray(cur) ? cur : []);
+      currencyState = { list, fallback: defaultSymbol(setting, list, "") };
+    });
+  }
+  return currencyLoaded;
+}
 
-const BASE_CONFIG = {
+const responder = createHrResponder(api, {
+  symbolOf: (currencyId) => symbolFor(currencyId, currencyState.list, currencyState.fallback),
+  money,
+});
+
+const HR_AI = {
   app: "RH · NgoluApp",
-  accent: ACCENT,
-  accent2: ACCENT2,
+  accent: "#14b8a6",
+  accent2: "#0d9488",
   greeting:
-    "Bonjour 👋 Je suis l'assistant IA des RH. Je lis les données en direct : contrats, présences, paie, timesheets et recrutement. Pose ta question ou ouvre l'onglet Alertes.",
+    "Bonjour 👋 Je suis l’assistant des RH. Je lis tes données en direct (effectif, congés, absences, paie, contrats, documents, alertes), je comprends les fautes de frappe et la dictée vocale (micro), et je retiens la conversation (« et lui ? », « son contrat », « le 2e », « tous »). Je peux aussi générer, soumettre ou envoyer par e-mail un document ou un bulletin, enregistrer un congé ou une absence, toujours après ta confirmation. Écris « aide » pour des exemples.",
   prompts: [
     "Quels contrats expirent bientôt ?",
-    "Combien d'employés sont absents aujourd'hui ?",
-    "Qui n'a pas soumis son timesheet ?",
-    "Quel est l'état de la paie ce mois-ci ?",
-    "Combien de candidats sont en attente ?",
+    "Quelles demandes de congé sont en attente ?",
+    "Qui est absent aujourd’hui ?",
+    "Alertes RH",
+    "Qu’est-ce qui est prévu cette semaine ?",
+    "Compare la paie avec le mois dernier",
   ],
+  // Navigation : app.jsx écoute `aiw:navigate` (clé d’écran : conges, paie, contrats…).
+  navigate: (key) => window.dispatchEvent(new CustomEvent("aiw:navigate", { detail: key })),
+  reco: [],
+  footer: "Tes données RH via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
+  respond: async (q) => { await ensureCurrencies(); return responder.respond(q); },
+  loadReco: async () => { await ensureCurrencies(); return responder.recommendations(); },
 };
 
-function buildReplies(ctx) {
-  const s = ctx?.summary || {};
-  const alerts = ctx?.alerts || [];
-  const date = ctx?.date || "";
-  const total = ctx?.totalEmployees || 0;
-
-  const byCategory = {};
-  for (const a of alerts) byCategory[a.category] = a;
-
-  return [
-    {
-      k: ["contrat", "expire", "cdd", "échéance", "renouvel"],
-      a: byCategory.contrats
-        ? `${byCategory.contrats.detail}\n\nPour agir : ouvre la page Contrats, filtre par date de fin, et génère un avenant depuis Dossiers & documents.`
-        : `Aucun contrat n'arrive à échéance dans les 30 prochains jours. La situation est sous contrôle.`,
-    },
-    {
-      k: ["absent", "présence", "pointage", "aujourd'hui"],
-      a: byCategory.presences
-        ? `${byCategory.presences.detail}\n\nConsulte la page Présences & pointage pour identifier les employés concernés et régulariser.`
-        : `Aucune absence anormale détectée pour le ${date}. Tous les employés actifs (${total}) ont un pointage.`,
-    },
-    {
-      k: ["timesheet", "temps", "feuille", "heure", "semaine"],
-      a: byCategory.timesheet
-        ? `${byCategory.timesheet.detail}\n\nRelance-les depuis la page Temps projets avant la clôture de la semaine.`
-        : `Tous les timesheets de la semaine ont été soumis. Aucun manquant.`,
-    },
-    {
-      k: ["paie", "salaire", "bulletin", "brouillon", "clôture"],
-      a: byCategory.paie
-        ? `${byCategory.paie.detail}\n\nValide-les depuis la page Paie → actions Valider en ligne, puis Marquer payé.`
-        : `Aucun bulletin en brouillon pour ce mois-ci. La paie est à jour.`,
-    },
-    {
-      k: ["candidat", "recrut", "pipeline", "embauche", "poste"],
-      a: byCategory.recrutement
-        ? `${byCategory.recrutement.detail}\n\nConsulte la page Recrutement pour faire avancer chaque candidat dans le pipeline.`
-        : `Le pipeline de recrutement est vide ou tous les candidats ont été traités.`,
-    },
-    {
-      k: ["résumé", "résume", "situation", "bilan", "état", "overview"],
-      a: (() => {
-        if (!ctx) return "Chargement du contexte RH en cours…";
-        const parts = [];
-        if (s.expiringContracts > 0) parts.push(`• ${s.expiringContracts} contrat(s) expirent sous 30 j`);
-        if (s.absentToday > 0) parts.push(`• ${s.absentToday} absent(s) aujourd'hui`);
-        if (s.missingTimesheets > 0) parts.push(`• ${s.missingTimesheets} timesheet(s) manquant(s) cette semaine`);
-        if (s.draftPayrolls > 0) parts.push(`• ${s.draftPayrolls} bulletin(s) en brouillon ce mois`);
-        if (s.pendingCandidates > 0) parts.push(`• ${s.pendingCandidates} candidat(s) en attente de décision`);
-        if (!parts.length) return `Situation RH au ${date} : aucun point d'attention. Les ${total} employés actifs, la paie, les présences et les timesheets sont à jour.`;
-        return `Situation RH au ${date} (${total} employés actifs) :\n\n${parts.join("\n")}\n\nOuvre l'onglet Alertes pour les détails et les actions recommandées.`;
-      })(),
-    },
-  ];
-}
-
-function buildRecos(ctx) {
-  const alerts = ctx?.alerts || [];
-  const ICONS = { contrats: "📄", presences: "🕐", timesheet: "⏱️", paie: "💰", recrutement: "👤" };
-  const TAGS = { contrats: "Contrats", presences: "Présences", timesheet: "Timesheet", paie: "Paie", recrutement: "Recrutement" };
-  return alerts.map((a) => ({
-    icon: ICONS[a.category] || "💡",
-    tag: TAGS[a.category] || a.category,
-    title: a.title,
-    text: a.detail,
-  }));
-}
-
-export function AiAssistant() {
-  const unmountRef = useRef(null);
-
+export function AiAssistant({ config = HR_AI }) {
   useEffect(() => {
-    let cancelled = false;
-
-    async function boot() {
-      // Monter d'abord avec config de base (aucune alerte = en attente)
-      const loadingConfig = {
-        ...BASE_CONFIG,
-        greeting: "Bonjour 👋 Chargement des données RH en cours…",
-        reco: [],
-        replies: buildReplies(null),
-      };
-      if (unmountRef.current) unmountRef.current();
-      unmountRef.current = mountAiWidget(loadingConfig);
-
-      // Charger le contexte réel
-      let ctx = null;
-      try {
-        ctx = await api.aiContext();
-      } catch {
-        // Contexte indisponible — on garde le widget avec réponses génériques
-        return;
-      }
-      if (cancelled) return;
-
-      // Remonter avec les données réelles
-      if (unmountRef.current) unmountRef.current();
-      const recos = buildRecos(ctx);
-      const greeting = recos.length > 0
-        ? `Bonjour 👋 J'ai analysé les données RH du ${ctx.date} (${ctx.totalEmployees} employés). ${recos.length} point${recos.length > 1 ? "s" : ""} d'attention détecté${recos.length > 1 ? "s" : ""}. Ouvre l'onglet Alertes ou pose ta question.`
-        : `Bonjour 👋 J'ai analysé les données RH du ${ctx.date} (${ctx.totalEmployees} employés actifs). Aucun point d'attention — tout est à jour. Pose ta question si besoin.`;
-
-      unmountRef.current = mountAiWidget({
-        ...BASE_CONFIG,
-        greeting,
-        reco: recos,
-        replies: buildReplies(ctx),
-      });
-    }
-
-    boot();
-    return () => {
-      cancelled = true;
-      if (unmountRef.current) unmountRef.current();
-    };
-  }, []);
-
+    const unmount = mountAiWidget(config);
+    return unmount;
+  }, [config]);
   return null;
 }
 

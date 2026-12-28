@@ -1,5 +1,5 @@
 /* ============================================================================
-   Assistant IA — module réutilisable (MAQUETTE, réponses simulées)
+   Assistant IA — module réutilisable (réponses statiques, ou config.respond asynchrone)
    Autonome : injecte son propre CSS, indépendant du framework CSS de l'app.
    mountAiWidget(config) crée le FAB + le panneau (chat + recommandations) et
    renvoie une fonction de démontage. Le même moteur sert dans toutes les apps —
@@ -68,6 +68,9 @@ export function mountAiWidget(config = {}) {
 .${PREFIX}-input{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #e7ecf2;background:#fff;}
 .${PREFIX}-input input{flex:1;border:1px solid #d8e0ea;border-radius:12px;padding:10px 12px;font-size:13.5px;outline:none;}
 .${PREFIX}-input input:focus{border-color:var(--ai);box-shadow:0 0 0 3px ${hexA(ACCENT, 0.14)};}
+.${PREFIX}-mic{border:none;border-radius:12px;width:42px;cursor:pointer;background:#e2e8f0;display:flex;align-items:center;justify-content:center;margin-right:6px;}
+.${PREFIX}-mic.on{background:#ef4444;animation:${PREFIX}-pulse 1.2s infinite;}
+@keyframes ${PREFIX}-pulse{50%{opacity:.6}}
 .${PREFIX}-send{border:none;border-radius:12px;width:42px;cursor:pointer;background:linear-gradient(135deg,var(--ai),var(--ai2));display:flex;align-items:center;justify-content:center;}
 .${PREFIX}-foot{font-size:10.5px;color:#94a3b8;text-align:center;padding:6px 10px 10px;background:#fff;}
 .${PREFIX}-recolist{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;background:#f8fafc;}
@@ -78,8 +81,23 @@ export function mountAiWidget(config = {}) {
 .${PREFIX}-rc-tag{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ai);background:${hexA(ACCENT, 0.1)};padding:2px 7px;border-radius:999px;}
 .${PREFIX}-rc-x{font-size:12.5px;color:#475569;line-height:1.5;}
 .${PREFIX}-rc-act{margin-top:9px;display:flex;gap:7px;}
+.${PREFIX}-acts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px;align-self:flex-start;}
+.${PREFIX}-rc-btn:disabled{opacity:.45;cursor:default;}
 .${PREFIX}-rc-btn{font-size:12px;font-weight:600;border:none;border-radius:9px;padding:6px 11px;cursor:pointer;background:linear-gradient(135deg,var(--ai),var(--ai2));color:#fff;}
 .${PREFIX}-rc-btn.ghost{background:#fff;border:1px solid #d8e0ea;color:#475569;}
+.${PREFIX}-fab{-webkit-touch-callout:none;}
+.${PREFIX}-fab.mini{width:36px;height:36px;opacity:.65;}
+.${PREFIX}-fab.mini:hover{opacity:1;}
+.${PREFIX}-fab.mini svg{width:16px;height:16px;}
+.${PREFIX}-fab.mini .${PREFIX}-badge{top:0;right:0;min-width:8px;width:8px;height:8px;padding:0;font-size:0;border-width:1px;}
+.${PREFIX}-fab.mini.tuck-l{border-radius:0 18px 18px 0;}
+.${PREFIX}-fab.mini.tuck-r{border-radius:18px 0 0 18px;}
+.${PREFIX}-fab{touch-action:none;user-select:none;-webkit-user-select:none;transition:transform .18s,left .22s,top .22s,border-radius .22s,width .22s,height .22s,opacity .22s;}
+.${PREFIX}-fab.drag{transition:none;cursor:grabbing;}
+.${PREFIX}-fab.tuck-l{border-radius:0 29px 29px 0;}
+.${PREFIX}-fab.tuck-r{border-radius:29px 0 0 29px;}
+.${PREFIX}-fab.tuck-l .${PREFIX}-ping,.${PREFIX}-fab.tuck-r .${PREFIX}-ping{display:none;}
+@media(prefers-reduced-motion:reduce){.${PREFIX}-fab{transition:none;}.${PREFIX}-ping{animation:none;}}
 @media(max-width:480px){.${PREFIX}-panel{width:100vw;}.${PREFIX}-fab{right:16px;bottom:80px;}}`;
 
   const st = document.createElement("style");
@@ -90,6 +108,8 @@ export function mountAiWidget(config = {}) {
   /* ---------- SVG ---------- */
   const SP = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18.5 9.4l-4.7 1.9L12 16l-1.8-4.7L5.5 9.4l4.7-1.8L12 3z"/><path d="M19 14.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"/></svg>';
   const XI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const MIC = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#334155" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>';
+  const SR = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
   const SEND = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>';
 
   /* ---------- DOM ---------- */
@@ -108,8 +128,8 @@ export function mountAiWidget(config = {}) {
       `<section class="${PREFIX}-pane is-on" data-pane="chat">` +
         `<div class="${PREFIX}-msgs" data-msgs></div>` +
         `<div class="${PREFIX}-chips" data-chips></div>` +
-        `<form class="${PREFIX}-input" data-form><input data-text placeholder="Pose ta question…" autocomplete="off"/><button class="${PREFIX}-send" type="submit">${SEND}</button></form>` +
-        `<div class="${PREFIX}-foot">Maquette — réponses simulées · branchement LLM à venir</div>` +
+        `<form class="${PREFIX}-input" data-form><input data-text placeholder="Pose ta question…" autocomplete="off"/>${SR ? `<button class="${PREFIX}-mic" type="button" data-mic aria-label="Dicter la question">${MIC}</button>` : ""}<button class="${PREFIX}-send" type="submit" aria-label="Envoyer">${SEND}</button></form>` +
+        `<div class="${PREFIX}-foot">${esc(config.footer || "Maquette — réponses simulées · branchement LLM à venir")}</div>` +
       `</section>` +
       `<section class="${PREFIX}-pane" data-pane="reco"><div class="${PREFIX}-recolist" data-recolist></div></section>` +
     `</aside>`;
@@ -120,13 +140,22 @@ export function mountAiWidget(config = {}) {
   const input = root.querySelector("[data-text]");
   const rl = root.querySelector("[data-recolist]");
 
-  rl.innerHTML = RECO.map((r) =>
-    `<div class="${PREFIX}-rc"><div class="${PREFIX}-rc-h"><span class="${PREFIX}-rc-ic">${r.icon || "💡"}</span>` +
-    `<span class="${PREFIX}-rc-t">${esc(r.title)}</span>${r.tag ? `<span class="${PREFIX}-rc-tag">${esc(r.tag)}</span>` : ""}</div>` +
-    `<div class="${PREFIX}-rc-x">${esc(r.text)}</div>` +
-    `<div class="${PREFIX}-rc-act"><button class="${PREFIX}-rc-btn" data-ask="${esc(r.title)}">Demander à l’IA</button>` +
-    `<button class="${PREFIX}-rc-btn ghost" data-ignore>Ignorer</button></div></div>`
-  ).join("") || `<div style="color:#94a3b8;font-size:13px;text-align:center;padding:24px">Aucune recommandation pour le moment.</div>`;
+  function renderReco(list) {
+    rl.innerHTML = (list || []).map((r) =>
+      `<div class="${PREFIX}-rc"><div class="${PREFIX}-rc-h"><span class="${PREFIX}-rc-ic">${esc(r.icon || "💡")}</span>` +
+      `<span class="${PREFIX}-rc-t">${esc(r.title)}</span>${r.tag ? `<span class="${PREFIX}-rc-tag">${esc(r.tag)}</span>` : ""}</div>` +
+      `<div class="${PREFIX}-rc-x">${esc(r.text)}</div>` +
+      `<div class="${PREFIX}-rc-act"><button class="${PREFIX}-rc-btn" data-ask="${esc(r.title)}">Demander à l’IA</button>` +
+      `<button class="${PREFIX}-rc-btn ghost" data-ignore>Ignorer</button></div></div>`
+    ).join("") || `<div style="color:#94a3b8;font-size:13px;text-align:center;padding:24px">Aucune recommandation pour le moment.</div>`;
+    const n = (list || []).length;
+    root.querySelectorAll(`.${PREFIX}-pill`).forEach((p) => { p.textContent = String(n); p.style.display = n ? "" : "none"; });
+  }
+  renderReco(RECO);
+  // Recommandations réelles (lecture API) : remplacent les statiques une fois chargées.
+  if (typeof config.loadReco === "function") {
+    Promise.resolve().then(() => config.loadReco()).then((list) => { if (Array.isArray(list)) renderReco(list); }).catch(() => {});
+  }
 
   chips.innerHTML = PROMPTS.map((p) => `<button class="${PREFIX}-chip">${esc(p)}</button>`).join("");
 
@@ -144,27 +173,174 @@ export function mountAiWidget(config = {}) {
     return found ? found.a
       : `Bonne question. D’après les données de ${APP}, voici ce que je te suggère :\n\n• je repère les écarts par rapport à tes objectifs,\n• je te propose 1 à 2 actions concrètes pour améliorer ton projet.\n\nOuvre l’onglet « Recommandations » pour les pistes prioritaires du moment.`;
   }
+  // Actions proposées (ex. « Confirmer l'envoi ») : une seule série active à la fois.
+  let pendingActs = null, pendingList = null;
+  function disarm() { if (pendingActs) { pendingActs.querySelectorAll("button").forEach((b) => { b.disabled = true; }); pendingActs = null; pendingList = null; } }
+  const YES = /^(oui|ouais|ok|okay|d accord|daccord|vas y|go|confirme|confirmer|je confirme|valide|envoie|enregistre|c est bon|parfait)\b/;
+  const NO = /^(non|annule|annuler|stop|laisse|pas maintenant|attends)\b/;
+  function plainLc(q) { return String(q || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim(); }
+  function addActions(actions) {
+    const bar = document.createElement("div"); bar.className = `${PREFIX}-acts`;
+    actions.forEach((a) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.className = `${PREFIX}-rc-btn${a.ghost ? " ghost" : ""}`; b.textContent = a.label;
+      b.addEventListener("click", () => runAction(a, bar));
+      bar.appendChild(b);
+    });
+    msgs.appendChild(bar); msgs.scrollTop = msgs.scrollHeight; pendingActs = bar; pendingList = actions;
+  }
+  function runAction(a, bar) {
+    if (bar !== pendingActs) return; // anti double-clic / action périmée
+    disarm(); add(a.label, "me");
+    const t = add("Traitement…", "bot typing");
+    Promise.resolve().then(() => {
+      // Action de navigation : { label, go: "/domus/..." } → ouvre l'écran (config.navigate sinon URL).
+      if (a.go) { if (typeof config.navigate === "function") config.navigate(a.go); else window.location.assign(a.go); return a.goText || "J’ouvre l’écran."; }
+      return typeof a.run === "function" ? a.run() : "Annulé : rien n’a été fait.";
+    })
+      .catch((e) => `L’action a échoué : ${e && e.message ? e.message : "erreur inconnue"}`)
+      .then((res) => { t.remove(); showAnswer(res); });
+  }
+  // Réponse = texte, ou { text, actions:[{ label, run, ghost }] }.
+  function showAnswer(res) {
+    const r = res && typeof res === "object" ? res : { text: String(res || "") };
+    typeOut(add("", "bot"), String(r.text || ""), () => { if (Array.isArray(r.actions) && r.actions.length) addActions(r.actions); });
+  }
   function send(q) {
     q = (q || input.value || "").trim(); if (!q) return;
-    add(q, "me"); input.value = "";
+    // « oui » / « non » tapés = clic sur Confirmer / Annuler de la dernière proposition.
+    if (pendingList && pendingActs) {
+      const lc = plainLc(q);
+      const yes = YES.test(lc) && lc.split(" ").length <= 4;
+      const no = NO.test(lc) && lc.split(" ").length <= 4;
+      if (yes || no) {
+        const act = yes ? pendingList.find((a) => !a.ghost) : pendingList.find((a) => a.ghost);
+        if (act) { input.value = ""; runAction(act, pendingActs); return; }
+      }
+    }
+    disarm(); add(q, "me"); input.value = "";
     const t = add("L’assistant réfléchit…", "bot typing");
-    setTimeout(() => { t.remove(); typeOut(add("", "bot"), reply(q)); }, 620);
+    // config.respond(q) : réponse asynchrone (lecture des API de l'app) ; sinon réponses statiques.
+    const answer = typeof config.respond === "function"
+      ? Promise.resolve().then(() => config.respond(q)).catch(() => "Je n’ai pas pu lire les données pour le moment. Vérifie ta connexion et réessaie.")
+      : new Promise((res) => setTimeout(() => res(reply(q)), 620));
+    answer.then((res) => { t.remove(); showAnswer(res); });
   }
-  function typeOut(node, text) {
+  function typeOut(node, text, done) {
     let i = 0; node.classList.remove("typing");
     (function tick() {
       node.textContent = text.slice(0, i); msgs.scrollTop = msgs.scrollHeight;
       if (i < text.length) { i += Math.max(2, Math.round(text.length / 90)); setTimeout(tick, 14); }
-      else node.textContent = text;
+      else { node.textContent = text; if (done) done(); }
     })();
   }
 
+  /* ---------- Bulle déplaçable / languette ---------- */
+  const fab = root.querySelector("[data-fab]");
+  let FAB = 58, VIS = 28; const MARGIN = 16, TH = 6, EDGE = 4;
+  const KEY = PREFIX + ":" + APP + ":fab";
+  let fs = null, suppress = false, tapT = 0, lastTap = 0;
+  try { const v = JSON.parse(localStorage.getItem(KEY) || "null"); if (v && (v.side === "l" || v.side === "r") && isFinite(v.yr)) fs = { side: v.side, yr: +v.yr, tuck: !!v.tuck, mini: !!v.mini }; } catch (e) { fs = null; }
+  function saveFab() { try { localStorage.setItem(KEY, JSON.stringify(fs)); } catch (e) {} }
+  function applyMini(m) { fab.classList.toggle("mini", m); FAB = m ? 36 : 58; VIS = m ? 18 : 28; }
+  function toggleMini() {
+    if (!fs) { const r = fab.getBoundingClientRect(); fs = { side: r.left + FAB / 2 < window.innerWidth / 2 ? "l" : "r", yr: r.top / window.innerHeight, tuck: false, mini: false }; }
+    fs.mini = !fs.mini; applyMini(fs.mini); placeFab(); saveFab();
+  }
+  fab.addEventListener("contextmenu", (e) => e.preventDefault());
+  function insets() {
+    const p = document.createElement("div");
+    p.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
+    root.appendChild(p); const c = getComputedStyle(p);
+    const r = { t: parseFloat(c.paddingTop) || 0, r: parseFloat(c.paddingRight) || 0, b: parseFloat(c.paddingBottom) || 0, l: parseFloat(c.paddingLeft) || 0 };
+    p.remove(); return r;
+  }
+  function yBounds() {
+    const i = insets(), bm = (window.innerWidth <= 480 ? 80 : 22) + i.b;
+    const min = MARGIN + i.t, max = Math.max(min, window.innerHeight - FAB - bm);
+    return { min, max, i };
+  }
+  function setPos(x, y) { fab.style.right = "auto"; fab.style.bottom = "auto"; fab.style.left = x + "px"; fab.style.top = y + "px"; }
+  function placeFab() {
+    if (!fs) return;
+    const b = yBounds(), vw = window.innerWidth;
+    const y = Math.min(b.max, Math.max(b.min, fs.yr * window.innerHeight));
+    const x = fs.tuck ? (fs.side === "l" ? -(FAB - VIS) : vw - VIS) : (fs.side === "l" ? MARGIN + b.i.l : vw - FAB - MARGIN - b.i.r);
+    fab.classList.toggle("tuck-l", fs.tuck && fs.side === "l");
+    fab.classList.toggle("tuck-r", fs.tuck && fs.side === "r");
+    setPos(x, y);
+  }
+  let drag = null;
+  fab.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const r = fab.getBoundingClientRect();
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false, lt: 0, longDone: false };
+    drag.lt = setTimeout(() => { if (drag && !drag.moved) { drag.longDone = true; toggleMini(); } }, 500);
+    try { fab.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  fab.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.moved) { if (Math.hypot(dx, dy) < TH) return; drag.moved = true; clearTimeout(drag.lt); fab.classList.add("drag"); fab.classList.remove("tuck-l", "tuck-r"); }
+    const b = yBounds();
+    setPos(Math.min(window.innerWidth - VIS, Math.max(-(FAB - VIS), drag.ox + dx)), Math.min(b.max, Math.max(b.min, drag.oy + dy)));
+  });
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null; clearTimeout(d.lt);
+    try { fab.releasePointerCapture(e.pointerId); } catch (err) {}
+    if (!d.moved) { if (d.longDone) { suppress = true; setTimeout(() => { suppress = false; }, 80); } return; }
+    suppress = true; setTimeout(() => { suppress = false; }, 80);
+    fab.classList.remove("drag");
+    const r = fab.getBoundingClientRect(), vw = window.innerWidth;
+    const side = r.left + FAB / 2 < vw / 2 ? "l" : "r";
+    const tuck = r.left < EDGE || r.right > vw - EDGE;
+    fs = { side, yr: r.top / window.innerHeight, tuck, mini: !!(fs && fs.mini) };
+    placeFab(); saveFab();
+  }
+  fab.addEventListener("pointerup", endDrag);
+  fab.addEventListener("pointercancel", endDrag);
+  function onFabClick(e) {
+    if (suppress) { suppress = false; return; }
+    if (e.detail === 0) { clearTimeout(tapT); lastTap = 0; if (fs && fs.tuck) { fs.tuck = false; placeFab(); saveFab(); } open(); return; }
+    const now = Date.now();
+    if (lastTap && now - lastTap < 350) { clearTimeout(tapT); lastTap = 0; toggleMini(); return; }
+    if (fs && fs.tuck) { fs.tuck = false; lastTap = 0; placeFab(); saveFab(); return; }
+    lastTap = now;
+    clearTimeout(tapT); tapT = setTimeout(() => { lastTap = 0; open(); }, 350);
+  }
+  const onResize = () => placeFab();
+  window.addEventListener("resize", onResize);
+  window.addEventListener("orientationchange", onResize);
+  if (fs && fs.mini) applyMini(true);
+  placeFab();
+
   /* ---------- Évènements ---------- */
-  root.querySelector("[data-fab]").addEventListener("click", () => open());
+  fab.addEventListener("click", onFabClick);
   root.querySelector("[data-ov]").addEventListener("click", close);
   root.querySelector("[data-x]").addEventListener("click", close);
   root.querySelectorAll(`.${PREFIX}-tab`).forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
   root.querySelector("[data-form]").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  // Dictée vocale (reconnaissance du navigateur, gratuite ; bouton masqué si non supportée).
+  const micBtn = root.querySelector("[data-mic]");
+  let rec = null;
+  if (micBtn && SR) {
+    micBtn.addEventListener("click", () => {
+      if (rec) { rec.stop(); return; }
+      try {
+        rec = new SR(); rec.lang = config.lang || "fr-FR"; rec.interimResults = true; rec.maxAlternatives = 1;
+        micBtn.classList.add("on");
+        rec.onresult = (ev) => {
+          const r = ev.results[ev.results.length - 1];
+          input.value = Array.from(ev.results).map((x) => x[0].transcript).join(" ");
+          if (r.isFinal) { const q = input.value; rec.stop(); send(q); }
+        };
+        rec.onerror = () => { add("Je n’ai pas pu utiliser le micro. Vérifie l’autorisation du navigateur.", "bot"); };
+        rec.onend = () => { micBtn.classList.remove("on"); rec = null; };
+        rec.start();
+      } catch (e) { micBtn.classList.remove("on"); rec = null; }
+    });
+  }
   chips.addEventListener("click", (e) => { const c = e.target.closest(`.${PREFIX}-chip`); if (c) send(c.textContent); });
   rl.addEventListener("click", (e) => {
     const b = e.target.closest(`.${PREFIX}-rc-btn`); if (!b) return;
@@ -181,6 +357,10 @@ export function mountAiWidget(config = {}) {
 
   return function unmount() {
     document.removeEventListener("keydown", onKey);
+    if (rec) { try { rec.abort(); } catch (e) { /* ignore */ } }
+    clearTimeout(tapT);
+    window.removeEventListener("resize", onResize);
+    window.removeEventListener("orientationchange", onResize);
     root.remove(); st.remove();
     if (window.AIW) delete window.AIW;
   };

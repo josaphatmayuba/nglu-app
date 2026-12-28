@@ -1,41 +1,91 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import axios from "axios";
+import getStaffId from "./getStaffId.js";
 import { mountAiWidget } from "./aiWidget.js";
+import { createCrmResponder } from "./aiCrmSkills.js";
 
-// Config IA propre au CRM NGOLU (multi-modules : clients, ventes, factures,
-// immobilier, équipe). Réponses simulées (maquette) ; le branchement d'un vrai
-// LLM se fera dans aiWidget.js (fonction reply()).
+// Assistant CRM : sans LLM ni abonnement. Il passe UNIQUEMENT par le client axios
+// du CRM (token en mémoire via l'intercepteur de index.jsx, mêmes routes que les
+// écrans, même whitelist middleware) ; toute écriture attend un clic « Confirmer »
+// — voir aiCrmSkills.js.
+const crmApi = {
+  // Écran Factures (getAllSale.jsx) : GET sale-invoice?…
+  invoices: async () => (await axios.get("sale-invoice?page=1&count=300")).data,
+  // Écran détail facture : loadSingleSale
+  invoice: async (id) => (await axios.get(`sale-invoice/${encodeURIComponent(id)}`)).data,
+  // loadAllCustomer / loadAllProduct
+  customers: async () => (await axios.get("customer?query=all")).data,
+  products: async () => (await axios.get("product?query=all")).data,
+  // getSetting (société + devise par défaut)
+  setting: async () => (await axios.get("setting")).data,
+  // addCustomer (customerSlice)
+  createCustomer: async (values) => (await axios({
+    method: "post",
+    headers: { Accept: "application/json", "Content-Type": "application/json;charset=UTF-8" },
+    url: "customer",
+    data: values,
+  })).data,
+  // addSale (saleSlice) : POST sale-invoice/ — même payload que AddSale.jsx, userId = membre connecté.
+  createSale: async (payload) => (await axios({
+    method: "post",
+    headers: { Accept: "application/json", "Content-Type": "application/json;charset=UTF-8" },
+    url: "sale-invoice/",
+    data: { ...payload, userId: getStaffId() },
+  })).data,
+  // SendSaleInvoice.jsx : PDF salePDF + POST email?emailConfigName=InventoryOs (multipart)
+  sendInvoice: async (sale, { receiverEmail, subject, body }) => {
+    const [{ default: salePDF }, company] = await Promise.all([
+      import("./salePDF.js"),
+      axios.get("setting").then((r) => r.data),
+    ]);
+    const pdf = salePDF(sale, company, "Sale Invoice", company?.currency?.currencyName);
+    const formData = new FormData();
+    formData.append("receiverEmail", receiverEmail);
+    formData.append("subject", subject);
+    formData.append("body", body);
+    formData.append("files[]", pdf, "Order Invoice.pdf");
+    return (await axios({
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "multipart/form-data" },
+      url: "email?emailConfigName=InventoryOs",
+      data: formData,
+    })).data;
+  },
+};
+
+const responder = createCrmResponder(crmApi);
+
 const CRM_AI = {
   app: "NGOLU · CRM",
   accent: "#4f46e5",
   accent2: "#4338ca",
   greeting:
-    "Bonjour 👋 Je suis l’assistant IA de NGOLU. Je peux analyser tes clients, ventes, factures et modules métier pour t’aider à faire avancer ton activité. Pose ta question ou ouvre l’onglet Recommandations.",
+    "Bonjour 👋 Je suis l’assistant de NGOLU. Je lis tes données en direct : factures impayées, dernières ventes, stock bas, meilleurs clients, situation d’un client. Je comprends les fautes de frappe et la dictée. Je peux aussi envoyer ou relancer une facture par e-mail, créer une vente simple ou un client, toujours après ta confirmation (tu peux répondre « oui » / « non »). Écris « aide » pour des exemples.",
   prompts: [
-    "Quelles factures sont en retard ?",
-    "Quels clients relancer en priorité ?",
+    "Quelles factures sont impayées ?",
+    "Quels produits sont à réapprovisionner ?",
+    "Quelles sont les dernières ventes ?",
+    "Qui sont mes meilleurs clients ?",
     "Résume l’activité du mois",
-    "Où puis-je gagner du chiffre d’affaires ?",
+    "Qui me doit le plus ?",
+    "Relance tous les impayés",
+    "Chiffre d’affaires ce mois",
   ],
-  reco: [
-    { icon: "🧾", tag: "Facturation", title: "Factures impayées", text: "Des factures dépassent leur échéance. Une relance ciblée des plus gros montants améliorerait directement ta trésorerie." },
-    { icon: "👥", tag: "Clients", title: "Clients à réactiver", text: "Plusieurs clients n’ont pas commandé depuis 90 j. Une campagne de réactivation peut récupérer du chiffre." },
-    { icon: "📈", tag: "Ventes", title: "Opportunités à conclure", text: "Des devis sont en attente depuis plus d’une semaine. Relance-les tant qu’ils sont chauds." },
-    { icon: "🏠", tag: "Immobilier", title: "Loyers & baux", text: "Des loyers sont en retard et des baux arrivent à échéance. Anticipe les relances et renouvellements." },
-  ],
-  replies: [
-    { k: ["facture", "impay", "retard", "trésor", "paiement"], a: "Pour les factures en retard, priorise les 20 % de clients qui représentent l’essentiel du montant dû. Je peux préparer des relances graduées (rappel, puis mise en demeure)." },
-    { k: ["client", "relance", "réactiv", "fidél"], a: "Relance en priorité : les clients à fort panier moyen sans commande récente, et ceux avec un devis ouvert. Une relance personnalisée convertit mieux qu’un envoi de masse." },
-    { k: ["vente", "chiffre", "ca", "opportunit", "devis"], a: "Pistes de chiffre d’affaires : conclure les devis en attente, remonter le panier moyen via des offres groupées, et réactiver les clients dormants. Commence par les devis chauds." },
-    { k: ["mois", "activité", "résumé", "rapport", "bilan"], a: "Résumé type : chiffre d’affaires vs mois précédent, top produits/clients, taux de recouvrement des factures, et alertes (impayés, stock, baux). Dis-moi le module précis et je détaille." },
-    { k: ["loyer", "bail", "immobilier", "locataire", "bien"], a: "Côté immobilier : relance les loyers en retard et prépare le renouvellement des baux proches de l’échéance pour éviter la vacance. L’app Domus reprend ces données en détail." },
-  ],
+  reco: [],
+  footer: "Tes données NGOLU via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
+  respond: (q) => responder.respond(q),
+  loadReco: () => responder.recommendations(),
 };
 
 export function AiAssistant({ config = CRM_AI }) {
+  const navigate = useNavigate();
+  // Navigation des boutons « Ouvrir l'écran … » via react-router (sous /crm, chemins /admin/…).
+  const cfg = useMemo(() => ({ ...config, navigate: (to) => navigate(to) }), [config, navigate]);
   useEffect(() => {
-    const unmount = mountAiWidget(config);
+    const unmount = mountAiWidget(cfg);
     return unmount;
-  }, [config]);
+  }, [cfg]);
   return null;
 }
 
