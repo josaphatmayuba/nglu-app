@@ -178,7 +178,7 @@ export const env = {
   // (les assistants restent en mode local). La cle ne va jamais au front.
   groq: {
     apiKey: process.env.GROQ_API_KEY || "",
-    model: process.env.GROQ_MODEL || "llama-3.1-8b-instant",
+    model: process.env.GROQ_MODEL || "openai/gpt-oss-20b",
     baseUrl: process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1/chat/completions",
     timeoutMs: Number(process.env.GROQ_TIMEOUT_MS || 8000),
   },

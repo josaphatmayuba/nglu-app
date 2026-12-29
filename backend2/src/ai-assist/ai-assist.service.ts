@@ -63,7 +63,10 @@ export class AiAssistService {
         body: JSON.stringify({
           model: env.groq.model,
           temperature: 0,
-          max_tokens: 120,
+          // Les modeles gpt-oss raisonnent avant de repondre : raisonnement court et
+          // masque, sinon la reponse est vide (finish_reason "length").
+          max_tokens: 400,
+          ...(/gpt-oss/.test(env.groq.model) ? { reasoning_effort: "low", include_reasoning: false } : {}),
           messages: this.buildMessages(app, q, String(catalog || "").slice(0, MAX_CATALOG)),
         }),
         signal: ctrl.signal,
