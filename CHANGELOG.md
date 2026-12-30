@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : le contrat affiche le vrai gestionnaire (v3.303.3, BUGS #120).** Les champs « Gestionnaire » et son téléphone, dont les Contacts utiles de l annexe Syndic, prennent le délégué actif du bien (ou du propriétaire) au lieu du nom de l organisation. Audit npm de domus-app corrigé. [Unreleased]
 - **Domus : le carnet de quittances s imprime aussi pour un bail non signé (v3.303.2, BUGS #119).** Dans Loyers, la carte « Contrat non signé » a maintenant un bouton « Imprimer le carnet », car le carnet est remis au locataire à la signature du bail. [Unreleased]
 - **Assistants IA : modèle Groq `openai/gpt-oss-20b` (v3.303.1).** `llama-3.1-8b-instant` n existe plus chez Groq ; gpt-oss raisonne avant de répondre, donc raisonnement court et masqué (`reasoning_effort: low`, `include_reasoning: false`) et 400 jetons max, sinon réponse vide.
 - **Assistants IA : recours à un LLM gratuit (Groq) pour les phrases non comprises (v3.303.0).** Si l assistant local ne comprend pas, `POST /ai-assist/rewrite` (JWT, 20/min) demande à Groq de reformuler la phrase en une commande du catalogue d exemples de l app ; la commande repasse par l assistant local (mêmes lectures API, récapitulatif et « Confirmer »). Groq ne reçoit que la phrase et le catalogue, aucune donnée métier ; clé `GROQ_API_KEY` dans l env serveur uniquement (vide = mode local inchangé) ; quota atteint = message clair et réponse locale.
