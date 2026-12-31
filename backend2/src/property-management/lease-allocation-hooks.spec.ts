@@ -48,7 +48,6 @@ function makeSvc(lease: any, db: any, alloc: any) {
   svc.leaseAllocations = alloc;
   svc.getLeaseOrThrow = jest.fn().mockResolvedValue(lease);
   svc.saveProofFile = jest.fn().mockResolvedValue(null);
-  svc.ensureLeaseContractSigned = jest.fn().mockResolvedValue(undefined);
   svc.getRentPaymentType = jest.fn().mockResolvedValue({ debitAccountId: 1, creditAccountId: 2 });
   svc.resolvePaymentDebitAccount = jest.fn().mockResolvedValue(1);
   svc.ensureExists = jest.fn().mockResolvedValue(undefined);
@@ -76,6 +75,16 @@ const mockAlloc = () => ({
 });
 
 const PAY_INPUT = { leaseId: 9, paymentDate: "2026-10-16", amount: 3000, method: "cash" } as any;
+
+describe("createPayment : bail non signe", () => {
+  it("avance avant signature : paiement + compta enregistres (aucun controle de contrat)", async () => {
+    const { db, rec } = fakeDb();
+    const svc = makeSvc(BASE_LEASE, db, mockAlloc());
+    await svc.createPayment({ ...PAY_INPUT, amount: 9000 }, 1);
+    expect(rec.inserts.find((v) => v.leaseId === 9 && v.paymentDate)).toMatchObject({ amount: "9000" });
+    expect(svc.ledger.post).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("createPayment : hook du registre d'imputations", () => {
   it("bail NON flagge : aucun appel au service d'imputation, insertion inchangee (pas de rowKind)", async () => {

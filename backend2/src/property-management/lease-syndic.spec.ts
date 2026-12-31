@@ -191,7 +191,6 @@ function makePm(selectQueue: any[][] = [], syndicDues: SyndicDue[] = [dueRow("20
   svc.leaseAllocations = { validateExplicit: jest.fn(), onPaymentCreated: jest.fn(), rebuildForLease: jest.fn() };
   svc.getLeaseOrThrow = jest.fn().mockResolvedValue(LEASE);
   svc.saveProofFile = jest.fn().mockResolvedValue(null);
-  svc.ensureLeaseContractSigned = jest.fn().mockResolvedValue(undefined);
   svc.getRentPaymentType = jest.fn().mockResolvedValue({ debitAccountId: 1, creditAccountId: 2 });
   svc.resolvePaymentDebitAccount = jest.fn().mockResolvedValue(1);
   svc.ensureExists = jest.fn().mockResolvedValue(undefined);
@@ -357,23 +356,16 @@ describe("encaissement syndic seul", () => {
     await expect(new LeaseSyndicService(ctx.db, mkFunds() as any).voidCounterPayment(32, "x", 1)).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it("createSyndicPayment : contrat non signe = refus ; plafonne au syndic du ; devise differente refusee ; aucune ligne de loyer", async () => {
+  it("createSyndicPayment : plafonne au syndic du ; devise differente refusee ; aucune ligne de loyer", async () => {
     let ctx = makePm();
     ctx.svc.leaseSyndic.recordCounterPayment = jest.fn().mockResolvedValue({ feePaymentIds: [40], fundId: 5, movementId: 77, amount: "400.00", sourceType: "counter_syndic", sourceId: 40, idempotent: false });
     const res = await ctx.svc.createSyndicPayment(11, { amount: 400, paymentDate: "2026-11-20" }, 1, 9);
-    expect(ctx.svc.ensureLeaseContractSigned).toHaveBeenCalledWith(11);
     expect(ctx.svc.leaseSyndic.recordCounterPayment).toHaveBeenCalledWith(expect.objectContaining({
       orgId: 1, currencyId: 1, userId: 9, allocations: [expect.objectContaining({ month: "2026-10", cents: 40000 })],
     }));
     expect(ctx.rec.inserts).toHaveLength(0);
     expect(ctx.svc.ledger.post).not.toHaveBeenCalled();
     expect(res).toMatchObject({ amount: "400.00", currencyId: 1, leaseId: 11 });
-
-    ctx = makePm();
-    ctx.svc.ensureLeaseContractSigned.mockRejectedValue(new BadRequestException("Le contrat doit etre signe"));
-    ctx.svc.leaseSyndic.recordCounterPayment = jest.fn();
-    await expect(ctx.svc.createSyndicPayment(11, { amount: 400, paymentDate: "2026-11-20" }, 1, 9)).rejects.toThrow(/contrat/);
-    expect(ctx.svc.leaseSyndic.recordCounterPayment).not.toHaveBeenCalled();
 
     ctx = makePm([], [dueRow("2026-11", 40000)]);
     ctx.svc.leaseSyndic.recordCounterPayment = jest.fn();
