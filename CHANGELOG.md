@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : avance encaissée avant la signature du bail (v3.304.0).** Domus accepte tout paiement, contrat signé ou non (retrait du contrôle de signature à l encaissement, à la confirmation d une échéance et au paiement syndic). Dans Loyers, la carte « Contrat non signé » a un bouton « Encaisser une avance » et affiche l avance déjà reçue ; un bail non signé ne réclame toujours rien au locataire. [Unreleased]
 - **Frontends : audit npm débloqué (v3.303.8).** glob forcé en ^15.0.20 (overrides rimraf / workbox-build) et npm audit fix sans --force sur farmos, tickets, journal, hr, chat, batipro, comptabilite, kodatill, migration, marketing-site et avelomi-site (avis glob/picomatch/vite du 2026-12-30). [Unreleased]
 - **Domus : audit npm débloqué (v3.303.7).** glob forcé en ^15.0.20 (overrides rimraf / workbox-build) : corrige GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553, GHSA-ph72-6qx5-m2gq et GHSA-w4g8-mp59-hhc3, sans --force ni exception. [Unreleased]
 - **Domus : découvert du fonds syndic modifiable (v3.303.6, BUGS #122).** `PATCH /property-management/funds/:id` accepte `allowNegative` (avant : ignoré sans erreur) ; case « Découvert autorisé » dans les réglages du fonds (écran Syndic). [Unreleased]

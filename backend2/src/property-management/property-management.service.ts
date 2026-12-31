@@ -3547,9 +3547,7 @@ export class PropertyManagementService implements OnModuleInit {
     if (allocFlagged && input.allocationMode === "manual") {
       await this.leaseAllocations.validateExplicit(lease.id, orgId, input.allocations, Number(rentInputAmount));
     }
-    // Un bail ne « démarre » pas tant que le locataire n'a pas signé : on
-    // refuse d'enregistrer un paiement si le contrat lié n'est pas signé.
-    await this.ensureLeaseContractSigned(input.leaseId);
+    // Tout paiement est accepte, contrat signe ou non (ex. avance versee avant la signature).
     const rentPaymentType = await this.getRentPaymentType(orgId);
     // Le compte débité (où arrive l'argent) dépend du moyen de paiement :
     // Espèces → Cash, Bancaire/Carte/Chèque → Banque, Mobile money → Mobile Money.
@@ -4362,7 +4360,6 @@ export class PropertyManagementService implements OnModuleInit {
     // Une ligne sans rowKind (ex. declaration de delegue) est transformee comme avant puis classee paiement.
     const allocFlagged = isLeaseFlagged(lease);
     const splitToNewRow = allocFlagged && pending.rowKind === "due";
-    await this.ensureLeaseContractSigned(pending.leaseId);
     const rentPaymentType = await this.getRentPaymentType(orgId);
     const debitId = input.paymentAccountId
       ?? (await this.resolvePaymentDebitAccount(input.method, rentPaymentType.debitAccountId, orgId));
@@ -10997,8 +10994,6 @@ export class PropertyManagementService implements OnModuleInit {
     const lease = await this.getLeaseOrThrow(leaseId, orgId);
     this.ensurePropertyInScope(lease.propertyId, propertyScope);
     if ((lease as any).status === "cancelled") throw new BadRequestException("Ce bail est annule.");
-    // Contrat non signe = rien d exigible : aucun encaissement.
-    await this.ensureLeaseContractSigned(leaseId);
     const part = await this.resolveSyndicPart(lease, orgId, {
       totalAmount: input.amount,
       syndicAmount: input.amount,
@@ -11095,21 +11090,6 @@ export class PropertyManagementService implements OnModuleInit {
       .limit(1);
     if (!rows.length) throw new NotFoundException("Lease not found.");
     return rows[0];
-  }
-
-  // Le contrat du bail doit être signé par le locataire avant tout paiement.
-  private async ensureLeaseContractSigned(leaseId: number) {
-    const [contract] = await this.db
-      .select({ status: realEstateContracts.status })
-      .from(realEstateContracts)
-      .where(and(eq(realEstateContracts.leaseId, leaseId), ne(realEstateContracts.status, "deleted")))
-      .orderBy(desc(realEstateContracts.id))
-      .limit(1);
-    if (!contract || contract.status !== "signed") {
-      throw new BadRequestException(
-        "Le contrat doit être signé par le locataire avant d'enregistrer un paiement.",
-      );
-    }
   }
 
   // Le compte d'actif débité dépend du moyen de paiement, pour que la compta

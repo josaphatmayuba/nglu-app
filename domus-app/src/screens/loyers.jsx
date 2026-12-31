@@ -422,8 +422,8 @@ export function cardFriseLateDue(card) {
 }
 
 // Contrat non signe : « Contrat en attente de signature », rien n'est exige ; loyer prevu et date d'entree en information.
-function UnsignedLeaseCard({ card, onReceipt }) {
-  const { lease, name, unit, rent, symbol } = card;
+function UnsignedLeaseCard({ card, onReceipt, onPay }) {
+  const { lease, name, unit, rent, symbol, totalPaid = 0 } = card;
   const [bookBusy, setBookBusy] = useState(false);
   // Le carnet est remis a la signature du bail : imprimable meme avant signature.
   const openBook = async () => {
@@ -439,11 +439,21 @@ function UnsignedLeaseCard({ card, onReceipt }) {
       {unit && <div className="muted" style={{ fontSize: 12 }}>{unit}</div>}
       <div className="muted" style={{ fontSize: 13 }}>{t("Contrat en attente de signature : rien n'est dû pour le moment.")}</div>
       <div style={{ fontSize: 13 }}>{t("Loyer mensuel prévu")} : <strong>{money(rent, symbol)}</strong>{lease?.startDate ? " · " + t("entrée") + " " + String(lease.startDate).slice(0, 10) : ""}</div>
-      {lease?.id && onReceipt && (
+      {Number(totalPaid) > 0 && (
+        <div style={{ fontSize: 13 }} data-testid="unsigned-advance-paid">{t("Avance déjà reçue")} : <strong>{money(totalPaid, symbol)}</strong></div>
+      )}
+      {lease?.id && (onReceipt || onPay) && (
         <div className="immo-pay-mini-actions">
-          <button type="button" className="immo-btn" title={t("Imprimer le carnet de quittances (PDF)")} disabled={bookBusy} onClick={openBook}>
-            <FileDown size={14} /> {bookBusy ? t("Génération…") : t("Imprimer le carnet")}
-          </button>
+          {onPay && (
+            <button type="button" className="immo-btn primary" data-testid="unsigned-pay-advance" onClick={() => onPay({ ...card, payAdvance: true, balance: 0 })}>
+              <Check size={14} /> {t("Encaisser une avance")}
+            </button>
+          )}
+          {onReceipt && (
+            <button type="button" className="immo-btn" title={t("Imprimer le carnet de quittances (PDF)")} disabled={bookBusy} onClick={openBook}>
+              <FileDown size={14} /> {bookBusy ? t("Génération…") : t("Imprimer le carnet")}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1061,13 +1071,16 @@ function QuickPayModal({ card, methods = CHOOSABLE_METHODS, onClose, onPaid }) {
         <div className="immo-modal-head">
           <div>
             <div className="eyebrow">Encaissement rapide</div>
-            <h3>{ended ? t("Encaisser une dette d'ancien bail") : card.payAdvance ? t("Payer d'avance") : t("Régler le loyer en retard")}</h3>
+            <h3>{ended ? t("Encaisser une dette d'ancien bail") : card.contractUnsigned ? t("Encaisser une avance") : card.payAdvance ? t("Payer d'avance") : t("Régler le loyer en retard")}</h3>
           </div>
           <button className="immo-flat-icon" onClick={onClose} aria-label={t("Fermer")}><X size={16} /></button>
         </div>
         <div className="immo-modal-body">
           <div className="immo-pay-row"><span>Locataire</span><strong>{card.name}</strong></div>
           <div className="immo-pay-row"><span>Logement</span><strong>{card.unit || "—"}</strong></div>
+          {card.contractUnsigned && (
+            <p className="immo-quickpay-note" data-testid="unsigned-advance-note">{t("Contrat pas encore signé : ce montant est enregistré comme avance et couvrira les premiers loyers du bail.")}</p>
+          )}
           {fullBalance > 0 && (
             <div className="immo-pay-row">
               <span>Solde dû{card.monthsBehind > 1 ? ` (${card.monthsBehind} mois)` : ""}</span>
@@ -1883,7 +1896,7 @@ export function Loyers({ go }) {
         ) : (
           <div className="immo-pay-grid">
             {shownCards.map((c, i) => c.contractUnsigned ? (
-              <UnsignedLeaseCard key={c.lease?.id ?? c.name} card={c} onReceipt={handleReceipt} />
+              <UnsignedLeaseCard key={c.lease?.id ?? c.name} card={c} onReceipt={handleReceipt} onPay={setPayTarget} />
             ) : (
               <TenantPayCard
                 key={c.lease?.id ?? c.name}
