@@ -373,6 +373,7 @@ function FundSettings({ fund, onSaved }) {
   const [treasury, setTreasury] = useState(String(fund.treasurySubAccountId || ""));
   const [manager, setManager] = useState(String(fund.managerUserId || "0"));
   const [needApproval, setNeedApproval] = useState(fund.requireApproval !== 0);
+  const [allowNegative, setAllowNegative] = useState(fund.allowNegative === 1);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -383,6 +384,7 @@ function FundSettings({ fund, onSaved }) {
     try {
       await api.syndicFundSettings(fund.id, { managerUserId: Number(manager) || 0, requireApproval: needApproval });
       if (treasury && Number(treasury) !== Number(fund.treasurySubAccountId)) await api.updateFund(fund.id, { treasurySubAccountId: Number(treasury) });
+      if (allowNegative !== (fund.allowNegative === 1)) await api.updateFund(fund.id, { allowNegative });
       setMsg(t("Réglages enregistrés."));
       onSaved?.();
     } catch (e) {
@@ -408,6 +410,10 @@ function FundSettings({ fund, onSaved }) {
         <span>{t("Validation requise avant écriture des déclarations")}</span>
       </label>
       {!needApproval && <p className="muted" style={{ margin: 0 }}>{t("Sans validation, les déclarations du gestionnaire sont enregistrées immédiatement.")}</p>}
+      <label style={{ display: "flex", alignItems: "center", gap: 10, ...TAP }}>
+        <input type="checkbox" style={{ width: 22, height: 22 }} checked={allowNegative} onChange={(e) => setAllowNegative(e.target.checked)} />
+        <span>{t("Découvert autorisé (le solde peut passer sous zéro)")}</span>
+      </label>
       {err && <div className="api-error" role="alert">{err}</div>}
       {msg && <div role="status" style={{ color: "#16a34a" }}>{msg}</div>}
       <button type="button" className="immo-btn primary" style={TAP} disabled={busy} onClick={save}>{busy ? "…" : t("Enregistrer")}</button>

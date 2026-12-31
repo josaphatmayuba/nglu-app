@@ -84,6 +84,11 @@ export class UpdateFundDto {
   @IsOptional()
   @IsBoolean()
   requireApproval?: boolean;
+
+  @ApiPropertyOptional({ description: "Decouvert autorise : une depense peut laisser le solde du fonds sous zero." })
+  @IsOptional()
+  @IsBoolean()
+  allowNegative?: boolean;
 }
 
 export class SetFundPropertiesDto {
