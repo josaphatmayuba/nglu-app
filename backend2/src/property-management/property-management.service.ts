@@ -2756,6 +2756,11 @@ export class PropertyManagementService implements OnModuleInit {
       (input.rentAmount !== undefined && Number(input.rentAmount) !== Number(current.rentAmount));
     if (resultingProration && (!wasProration || scheduleChanged)) {
       await this.realignLeaseProration(id, orgId);
+    } else if (!resultingProration && (wasProration || scheduleChanged)) {
+      // Desactivation du prorata, ou loyer / dates / cycle modifies sans prorata : les echeances
+      // non encaissees gardaient l'ancien montant (carnet inchange). On les annule (soft) ; le
+      // carnet / la generation suivante les recree au bon montant. Les paid ne sont jamais touchees.
+      await this.voidUnpaidDues(id, orgId);
     }
 
     await this.publishLeaseUpdate("updated", id, {
@@ -4117,6 +4122,30 @@ export class PropertyManagementService implements OnModuleInit {
       throw new BadRequestException("Le prorata n'est pas active sur ce bail.");
     }
     return this.realignLeaseProration(leaseId, orgId);
+  }
+
+  /** Echeances pending sans transaction d'un bail -> 'voided' (soft), pour regeneration au nouveau montant. */
+  private async voidUnpaidDues(leaseId: number, orgId: number) {
+    const lease = await this.getLeaseOrThrow(leaseId, orgId);
+    await this.db.transaction(async (tx) => {
+      if (isLeaseFlagged(lease)) {
+        await tx.select({ id: realEstateLeases.id }).from(realEstateLeases)
+          .where(and(eq(realEstateLeases.id, leaseId), eq(realEstateLeases.organizationId, orgId))).for("update");
+      }
+      await tx.update(realEstateRentPayments).set({
+        status: "voided",
+        notes: "[ANNULE: bail modifie, echeance regeneree]",
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      } as any).where(and(
+        eq(realEstateRentPayments.organizationId, orgId),
+        eq(realEstateRentPayments.leaseId, leaseId),
+        eq(realEstateRentPayments.status, "pending"),
+        isNull(realEstateRentPayments.transactionId),
+      ));
+      if (isLeaseFlagged(lease)) {
+        await this.leaseAllocations.rebuildLeaseAllocations(leaseId, orgId, tx);
+      }
+    });
   }
 
   // Applique le plan : UPDATE (id conserves => QR valides) des pending sans

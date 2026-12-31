@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : carnet à jour après modification du bail (v3.303.5).** Désactiver le prorata, ou changer loyer / dates / cycle d un bail sans prorata, annule (soft) les échéances non encaissées ; le carnet les régénère au bon montant. Audit whatsapp-service : ws mis à jour. [Unreleased]
 - **Backend : audit npm débloqué (v3.303.4).** minimatch mis à jour (npm audit fix sans --force) ; glob GHSA-ph72-6qx5-m2gq mis en exception documentée (outillage dev seulement, absent de l image prod, correctif = @nestjs/cli 12). [Unreleased]
 - **Domus : le contrat affiche le vrai gestionnaire (v3.303.3, BUGS #120).** Les champs « Gestionnaire » et son téléphone, dont les Contacts utiles de l annexe Syndic, prennent le délégué actif du bien (ou du propriétaire) au lieu du nom de l organisation. Audit npm de domus-app corrigé. [Unreleased]
 - **Domus : le carnet de quittances s imprime aussi pour un bail non signé (v3.303.2, BUGS #119).** Dans Loyers, la carte « Contrat non signé » a maintenant un bouton « Imprimer le carnet », car le carnet est remis au locataire à la signature du bail. [Unreleased]
