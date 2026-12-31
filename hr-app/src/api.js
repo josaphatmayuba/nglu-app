@@ -37,6 +37,8 @@ async function jsonFetch(path, init = {}, retried = false) {
 }
 
 export const api = {
+  // Assistant IA : reformulation Groq d une phrase non comprise (aucune donnee metier envoyee).
+  aiRewrite: (body) => jsonFetch("/ai-assist/rewrite", { method: "POST", body: JSON.stringify(body) }),
   setting: () => jsonFetch("/setting"),
   currencies: () => jsonFetch("/currency?query=all"),
   // Prévisionnel (module forecast backend2) — scope "hr" : masse salariale projetée.

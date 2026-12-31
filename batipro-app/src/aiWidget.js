@@ -366,4 +366,32 @@ export function mountAiWidget(config = {}) {
   };
 }
 
+// ── Recours LLM (Groq, offre gratuite) ──────────────────────────────────
+// Si l'assistant local ne comprend pas la phrase, le backend demande au LLM de la
+// reformuler en UNE commande du catalogue (HELP) de l'app. Le LLM ne voit que la
+// phrase et ce catalogue : aucune donnée métier. La commande obtenue repasse par
+// l'assistant local (mêmes lectures API, mêmes récapitulatifs, même « Confirmer »).
+const NOT_UNDERSTOOD = /^Je n[’']ai pas compris/;
+const textOf = (r) => (typeof r === "string" ? r : r && r.text) || "";
+const withNote = (r, note) => (typeof r === "string" ? note + r : { ...r, text: note + textOf(r) });
+
+export function withLlmFallback(respond, { app, catalog = "", rewrite } = {}) {
+  return async (q) => {
+    const first = await respond(q);
+    if (typeof rewrite !== "function" || !NOT_UNDERSTOOD.test(textOf(first))) return first;
+    let r = null;
+    try {
+      r = await rewrite({ app, question: String(q).slice(0, 500), catalog: String(catalog).slice(0, 6000) });
+    } catch {
+      r = null;
+    }
+    if (r && r.command) {
+      const second = await respond(r.command);
+      if (textOf(second) && !NOT_UNDERSTOOD.test(textOf(second))) return withNote(second, `J’ai compris : « ${r.command} »\n\n`);
+    }
+    if (r && r.reason === "quota") return withNote(first, "Le quota gratuit de l’IA est atteint pour le moment : je réponds en mode simple.\n\n");
+    return first;
+  };
+}
+
 export default mountAiWidget;

@@ -314,6 +314,8 @@ async function jsonMutate(kind, path, init = {}) {
 }
 
 export const api = {
+  // Assistant IA : reformulation Groq d une phrase non comprise (aucune donnee metier envoyee).
+  aiRewrite: (body) => globalJsonFetch("/ai-assist/rewrite", { method: "POST", body: JSON.stringify(body) }),
   getAppSetting: () => globalJsonFetch("/setting"),
   listCurrencies: () => globalJsonFetch("/currency?query=all"),
   // Taux de change reels saisis en compta (module ledger). Best-effort : peut

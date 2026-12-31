@@ -95,6 +95,9 @@ services:
       SMS_GATEWAY_LOGIN: ${SMS_GATEWAY_LOGIN:-}
       SMS_GATEWAY_PASSWORD: ${SMS_GATEWAY_PASSWORD:-}
       SMS_GATEWAY_BASE_URL: ${SMS_GATEWAY_BASE_URL:-}
+      # Assistants IA : reformulation Groq (offre gratuite). Vide = assistants en mode local.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
       RENT_REMINDERS_ENABLED: ${RENT_REMINDERS_ENABLED:-false}
       RENT_REMINDER_OVERDUE_DAYS: ${RENT_REMINDER_OVERDUE_DAYS:-15}
       RENT_REMINDER_CRON: ${RENT_REMINDER_CRON:-0 9 * * *}

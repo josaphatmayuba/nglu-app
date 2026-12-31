@@ -13,6 +13,8 @@ import {
   realEstateContractAuditLogs,
   realEstateContractSigners,
   realEstateContracts,
+  realEstateDelegateAssignments,
+  realEstateDelegates,
   realEstateLeaseFees,
   realEstateLeaseCotenants,
   realEstateSecurityDeposits,
@@ -193,6 +195,39 @@ export class ContractsService {
    * Pick the active template (or one explicitly chosen) and render it.
    * If no template is found, fall back to the legacy hardcoded HTML so existing flows keep working.
    */
+  private async leaseDelegates(propertyId: number, orgId: number): Promise<{ name: string; phone: string }> {
+    try {
+      const [prop] = await this.db
+        .select({ ownerId: realEstateProperties.ownerId })
+        .from(realEstateProperties)
+        .where(and(eq(realEstateProperties.id, propertyId), eq(realEstateProperties.organizationId, orgId)))
+        .limit(1);
+      const scope = prop?.ownerId
+        ? or(
+            and(eq(realEstateDelegateAssignments.scopeType, "property"), eq(realEstateDelegateAssignments.scopeId, propertyId)),
+            and(eq(realEstateDelegateAssignments.scopeType, "owner"), eq(realEstateDelegateAssignments.scopeId, Number(prop.ownerId))),
+          )
+        : and(eq(realEstateDelegateAssignments.scopeType, "property"), eq(realEstateDelegateAssignments.scopeId, propertyId));
+      const rows = await this.db
+        .select({ displayName: realEstateDelegates.displayName, phone: realEstateDelegates.phone, phone2: realEstateDelegates.phone2 })
+        .from(realEstateDelegateAssignments)
+        .innerJoin(realEstateDelegates, eq(realEstateDelegates.id, realEstateDelegateAssignments.delegateId))
+        .where(and(
+          eq(realEstateDelegateAssignments.organizationId, orgId),
+          eq(realEstateDelegateAssignments.isActive, 1),
+          eq(realEstateDelegates.organizationId, orgId),
+          eq(realEstateDelegates.isActive, 1),
+          scope,
+        ));
+      const named = rows.filter((d) => d.displayName);
+      const name = [...new Set(named.map((d) => String(d.displayName).trim()))].join(", ");
+      const phone = [...new Set(named.map((d) => String(d.phone || d.phone2 || "").trim()).filter(Boolean))].join(" / ");
+      return { name, phone };
+    } catch {
+      return { name: "", phone: "" };
+    }
+  }
+
   private async renderContent(lease: LeaseDetails, company: CompanyInfo, orgId: number, templateId?: number): Promise<string> {
     let template = templateId ? await this.templates.getById(templateId, orgId).catch(() => null) : null;
 
@@ -207,6 +242,13 @@ export class ContractsService {
     }
 
     const vars = this.buildVariables(lease, company);
+    // Gestionnaire = delegue(s) actif(s) du bien ou du portefeuille de son proprietaire
+    // (meme regle que le carnet), sinon repli sur l'organisation.
+    if (/\[(NOM|T\u00c9L\u00c9PHONE) DU GESTIONNAIRE\]/.test(template.body)) {
+      const mgr = lease.propertyId ? await this.leaseDelegates(Number(lease.propertyId), orgId) : { name: "", phone: "" };
+      if (mgr.name) vars["NOM DU GESTIONNAIRE"] = mgr.name.toLocaleUpperCase("fr");
+      if (mgr.phone) vars["T\u00c9L\u00c9PHONE DU GESTIONNAIRE"] = mgr.phone;
+    }
     const body = Number(lease.securityDeposit ?? 0) > 0 ? template.body : ContractsService.stripGuaranteeClause(template.body);
     if (body.includes("[MONTANT DU SYNDIC]")) {
       vars["MONTANT DU SYNDIC"] = await this.monthlySyndicAmount(lease.leaseId, orgId);

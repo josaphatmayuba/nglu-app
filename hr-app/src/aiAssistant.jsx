@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { api } from "./api.js";
-import { mountAiWidget } from "./aiWidget.js";
-import { createHrResponder } from "./aiHrSkills.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
+import { createHrResponder, HELP } from "./aiHrSkills.js";
 import { defaultSymbol, symbolFor, money } from "./currency.js";
 
 // Assistant RH : sans LLM ni abonnement. Il passe UNIQUEMENT par les API RH existantes
@@ -42,7 +42,7 @@ const HR_AI = {
   navigate: (key) => window.dispatchEvent(new CustomEvent("aiw:navigate", { detail: key })),
   reco: [],
   footer: "Tes données RH via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
-  respond: async (q) => { await ensureCurrencies(); return responder.respond(q); },
+  respond: withLlmFallback(async (q) => { await ensureCurrencies(); return responder.respond(q); }, { app: "hr", catalog: HELP, rewrite: api.aiRewrite }),
   loadReco: async () => { await ensureCurrencies(); return responder.recommendations(); },
 };
 

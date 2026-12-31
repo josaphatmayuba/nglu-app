@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { mountAiWidget } from "./aiWidget.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
 import { api } from "./api.js";
-import { createComptaResponder, SCREENS } from "./aiComptaSkills.js";
+import { createComptaResponder, SCREENS, HELP } from "./aiComptaSkills.js";
 
 // Assistant Comptabilité : sans LLM ni abonnement. Il passe UNIQUEMENT par les fonctions
 // existantes de api.js (session de l'utilisateur) ; toute écriture attend un clic « Confirmer »
@@ -35,7 +35,7 @@ const COMPTA_AI = {
   ],
   reco: [],
   footer: "Tes données Comptabilité via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
-  respond: (q) => responder.respond(q),
+  respond: withLlmFallback((q) => responder.respond(q), { app: "comptabilite", catalog: HELP, rewrite: api.aiRewrite }),
   loadReco: () => responder.recommendations(),
   navigate,
 };

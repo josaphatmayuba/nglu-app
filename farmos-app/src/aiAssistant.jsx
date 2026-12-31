@@ -1,8 +1,8 @@
 /* eslint-disable */
 import React from "react";
-import { mountAiWidget } from "./aiWidget.js";
+import { mountAiWidget, withLlmFallback } from "./aiWidget.js";
 import { api } from "./api.js";
-import { createFarmosResponder } from "./aiFarmosSkills.js";
+import { createFarmosResponder, HELP } from "./aiFarmosSkills.js";
 
 // Assistant FarmOS : sans LLM ni abonnement. Il passe UNIQUEMENT par les API FarmOS
 // existantes (session de l'utilisateur) ; toute écriture attend un clic « Confirmer » — voir aiFarmosSkills.js.
@@ -27,7 +27,7 @@ const FARMOS_AI = {
   footer: "Tes données FarmOS via l’API · rien n’est envoyé ni enregistré sans ta confirmation",
   // Navigation : l'app écoute déjà « farmos:nav » (app.jsx) et change d'écran sans recharger.
   navigate: (route) => window.dispatchEvent(new CustomEvent("farmos:nav", { detail: route })),
-  respond: (q) => responder.respond(q),
+  respond: withLlmFallback((q) => responder.respond(q), { app: "farmos", catalog: HELP, rewrite: api.aiRewrite }),
   loadReco: () => responder.recommendations(),
 };
 

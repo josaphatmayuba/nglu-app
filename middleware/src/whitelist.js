@@ -22,6 +22,9 @@ module.exports = [
   { method: 'POST', prefix: '/customer/login',                auth: false },
   { method: 'POST', prefix: '/auth/google/login',             auth: false },
 
+  // Assistants IA : reformulation d une phrase par Groq (aucune donnee lue/ecrite).
+  { method: 'POST', prefix: '/ai-assist/rewrite',              auth: true  },
+
   // ── Server-Sent Events (JWT requis) ───────────
   { method: 'GET',  prefix: '/events/me',                      auth: true  },
 

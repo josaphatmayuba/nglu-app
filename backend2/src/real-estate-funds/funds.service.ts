@@ -470,6 +470,7 @@ export class FundsService {
         }
       }
       if (dto.requireApproval !== undefined) set.requireApproval = dto.requireApproval ? 1 : 0;
+      if (dto.allowNegative !== undefined) set.allowNegative = dto.allowNegative ? 1 : 0;
       if (dto.treasurySubAccountId !== undefined && Number(dto.treasurySubAccountId) !== Number(fund.treasurySubAccountId)) {
         await this.assertCashSubAccount(tx, Number(dto.treasurySubAccountId), orgId);
         const [used] = await tx
