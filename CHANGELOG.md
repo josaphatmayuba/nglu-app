@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : audit npm débloqué (v3.303.7).** glob forcé en ^15.0.20 (overrides rimraf / workbox-build) : corrige GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553, GHSA-ph72-6qx5-m2gq et GHSA-w4g8-mp59-hhc3, sans --force ni exception. [Unreleased]
 - **Domus : découvert du fonds syndic modifiable (v3.303.6, BUGS #122).** `PATCH /property-management/funds/:id` accepte `allowNegative` (avant : ignoré sans erreur) ; case « Découvert autorisé » dans les réglages du fonds (écran Syndic). [Unreleased]
 - **Domus : carnet à jour après modification du bail (v3.303.5).** Désactiver le prorata, ou changer loyer / dates / cycle d un bail sans prorata, annule (soft) les échéances non encaissées ; le carnet les régénère au bon montant. Audit whatsapp-service : ws mis à jour. [Unreleased]
 - **Backend : audit npm débloqué (v3.303.4).** minimatch mis à jour (npm audit fix sans --force) ; glob GHSA-ph72-6qx5-m2gq mis en exception documentée (outillage dev seulement, absent de l image prod, correctif = @nestjs/cli 12). [Unreleased]
