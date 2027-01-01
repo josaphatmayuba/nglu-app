@@ -48,6 +48,7 @@ function makeSvc(lease: any, db: any, alloc: any) {
   svc.leaseAllocations = alloc;
   svc.getLeaseOrThrow = jest.fn().mockResolvedValue(lease);
   svc.saveProofFile = jest.fn().mockResolvedValue(null);
+  svc.pendingDueRemaining = jest.fn().mockResolvedValue(null); // garde « mois couvert » testee a part
   svc.getRentPaymentType = jest.fn().mockResolvedValue({ debitAccountId: 1, creditAccountId: 2 });
   svc.resolvePaymentDebitAccount = jest.fn().mockResolvedValue(1);
   svc.ensureExists = jest.fn().mockResolvedValue(undefined);

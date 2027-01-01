@@ -4279,6 +4279,8 @@ export class PropertyManagementService implements OnModuleInit {
     if (!isLeaseFlagged(preLease)) {
       return this.confirmPendingPaymentCore(paymentId, input, orgId, proof, publicApiBase, userId);
     }
+    // Echeance deja soldee par le registre (avance imputee) : refus AVANT le claim, aucune ecriture.
+    await this.assertPendingNotCovered(pre, preLease, input.amount, orgId);
 
     // Claim atomique : UPDATE conditionnel (method='confirming'). Un claim perime (> 5 min, crash) est repris.
     const claim: any = await this.db
@@ -4355,6 +4357,8 @@ export class PropertyManagementService implements OnModuleInit {
     }
 
     const lease = await this.getLeaseOrThrow(pending.leaseId, orgId);
+    // Mois deja couvert (avance, versements) : pas de second encaissement sur l'echeance.
+    await this.assertPendingNotCovered(pending, lease, input.amount, orgId);
     // Registre d'imputations : sur un bail flagge, confirmer une ECHEANCE (rowKind=due) cree une
     // ligne PAIEMENT distincte imputee sur l'echeance (l'echeance n'est plus transformee).
     // Une ligne sans rowKind (ex. declaration de delegue) est transformee comme avant puis classee paiement.
@@ -11080,6 +11084,69 @@ export class PropertyManagementService implements OnModuleInit {
       }
     }
     return this.leaseAllocations.backfill(orgId, body, userId ?? null);
+  }
+
+  /**
+   * Garde « mois deja couvert » : confirmer une echeance generee automatiquement alors que les paiements
+   * encaisses la couvrent deja reposterait le loyer (doublon compta). Bail flagge : reste lu dans le registre
+   * d'imputations. Bail non flagge : couverture dans l'ordre (FIFO) du total encaisse sur l'echeancier.
+   * Les declarations (delegue, locataire : method reel, rowKind NULL) ne sont pas concernees.
+   * Renvoie le reste exact du mois, ou null si la garde ne s'applique pas.
+   */
+  private async pendingDueRemaining(pending: any, lease: any, orgId: number): Promise<number | null> {
+    const decimals = await this.currencyDecimals((lease as any).currencyId);
+    if (isLeaseFlagged(lease)) {
+      if (pending.rowKind !== "due") return null;
+      const graceDays = await readOverdueGraceDays(this.db, orgId);
+      const today = this.parseDateOnly(this.formatDateOnly(new Date()));
+      const st = (await loadFlaggedDueStates(this.db, orgId, [lease as any], today, graceDays)).get(Number(lease.id));
+      const due = st?.dues.find((d) => Number(d.id) === Number(pending.id));
+      return due ? Math.max(0, roundMoney(Number(due.remaining), decimals)) : null;
+    }
+    if (pending.rowKind || String(pending.method ?? "") !== "pending") return null;
+    const rows = await this.db
+      .select({ amount: realEstateRentPayments.amount, status: realEstateRentPayments.status, rowKind: realEstateRentPayments.rowKind })
+      .from(realEstateRentPayments)
+      .where(and(eq(realEstateRentPayments.leaseId, Number(lease.id)), eq(realEstateRentPayments.organizationId, orgId)));
+    const totalPaid = roundMoney((rows as Array<{ amount: unknown; status: string; rowKind: string | null }>)
+      .filter((r) => r.status === "paid" && r.rowKind !== "due")
+      .reduce((sum, r) => sum + (Number(r.amount) || 0), 0), decimals);
+    const monthKey = String(pending.periodStart || pending.paymentDate || "").slice(0, 7);
+    if (!monthKey || !lease.startDate) return null;
+    if ((lease as any).rentProrationEnabled) {
+      const schedule = scheduleForLease(lease as any, decimals, totalPaid, `${monthKey}-28`, 0)
+        .filter((p) => String(p.periodStart).slice(0, 7) <= monthKey);
+      const lines = coverDuesSequentially(schedule.map((p) => ({
+        periodStart: p.periodStart, periodEnd: p.periodEnd, dueDate: p.dueDate, amount: p.amount, prorated: p.prorated,
+      })), totalPaid, decimals);
+      const line = lines.find((l) => String(l.periodStart).slice(0, 7) === monthKey);
+      return line ? line.remaining : null;
+    }
+    const rent = Number(lease.rentAmount) || 0;
+    if (!(rent > 0)) return null;
+    const start = String(lease.startDate).slice(0, 7);
+    const idx = (Number(monthKey.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + (Number(monthKey.slice(5, 7)) - Number(start.slice(5, 7)));
+    if (idx < 0) return null;
+    return Math.max(0, Math.min(rent, roundMoney((idx + 1) * rent - totalPaid, decimals)));
+  }
+
+  /** 409 si l'echeance est deja couverte (ou si le montant depasse le reste exact d'un mois paye en partie). */
+  private async assertPendingNotCovered(pending: any, lease: any, amount: unknown, orgId: number) {
+    const remaining = await this.pendingDueRemaining(pending, lease, orgId);
+    if (remaining == null) return;
+    const symbol = await resolveCurrencySymbol(this.db, orgId, (lease as any).currencySymbol ?? null);
+    if (remaining <= 0.005) {
+      throw new ConflictException({
+        statusCode: 409, code: "DUE_ALREADY_COVERED",
+        message: "Ce mois est deja couvert par les paiements enregistres (avance). Pour un nouveau versement, utilisez Encaisser.",
+      });
+    }
+    if (Number(amount) > remaining + 0.005) {
+      throw new ConflictException({
+        statusCode: 409, code: "DUE_PARTIALLY_COVERED", remaining,
+        message: `Ce mois est deja paye en partie : reste exact ${formatMoneyFr(remaining, symbol)}. Confirmez ce montant, ou utilisez Encaisser pour un versement plus important.`,
+      });
+    }
   }
 
   private async getLeaseOrThrow(id: number, orgId: number) {
