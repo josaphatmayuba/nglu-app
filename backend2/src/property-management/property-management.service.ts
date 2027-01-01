@@ -2424,6 +2424,8 @@ export class PropertyManagementService implements OnModuleInit {
       taxType: input.taxType ?? null,
       taxValue: input.taxValue !== undefined && input.taxValue !== null ? String(input.taxValue) : null,
       taxApplyMode: input.taxApplyMode ?? "never",
+      // Nouveau bail = registre d'imputations des le depart (aucun historique legacy a reprendre).
+      allocationLedgerAt: sql`CURRENT_TIMESTAMP`,
       createdAt: sql`CURRENT_TIMESTAMP`,
       updatedAt: sql`CURRENT_TIMESTAMP`,
     });

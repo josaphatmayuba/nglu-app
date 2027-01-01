@@ -9,6 +9,7 @@ This project follows:
 - Jira issue keys and Git commit hashes for traceability.
 
 ## [Unreleased]
+- **Domus : les nouveaux baux démarrent dans le registre d imputation (v3.304.2).** createLease pose allocation_ledger_at à la création : chaque paiement est rattaché à ses mois dès le départ, plus besoin de reprise. Les renouvellements gardent le mode de l ancien bail ; les baux existants restent inchangés.
 - **Domus : un mois couvert par une avance n est plus encaissable deux fois (v3.304.1).** Confirmer une échéance déjà couverte par les paiements enregistrés est refusé (409 DUE_ALREADY_COVERED) ; si elle est partiellement couverte, seul le reste exact est accepté (DUE_PARTIALLY_COVERED). Vaut pour les baux classiques (échéances auto) et ceux du registre d imputation. Bail 30 (Moïse) repris dans le registre en prod le 2027-01-01. [Unreleased]
 - **Domus : avance encaissée avant la signature du bail (v3.304.0).** Domus accepte tout paiement, contrat signé ou non (retrait du contrôle de signature à l encaissement, à la confirmation d une échéance et au paiement syndic). Dans Loyers, la carte « Contrat non signé » a un bouton « Encaisser une avance » et affiche l avance déjà reçue ; un bail non signé ne réclame toujours rien au locataire. [Unreleased]
 - **Frontends : audit npm débloqué (v3.303.8).** glob forcé en ^15.0.20 (overrides rimraf / workbox-build) et npm audit fix sans --force sur farmos, tickets, journal, hr, chat, batipro, comptabilite, kodatill, migration, marketing-site et avelomi-site (avis glob/picomatch/vite du 2026-12-30). [Unreleased]
